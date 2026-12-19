@@ -1,0 +1,49 @@
+SignForge 3D 个人与商铺使用许可协议（禁止二次售卖）
+SignForge 3D Personal & Shop Use License (No Resale)
+Version 1.0
+
+版权所有 © 2026 羽电工作室（YU DIAN GONG ZUO SHI）
+Copyright © 2026 羽电工作室（YU DIAN GONG ZUO SHI）. All rights reserved.
+
+本软件（含源代码、安装包、可执行文件、内置艺术字体以外的文档与设计资源，以下统称“本软件”）由羽电工作室开发并发布。
+任何人下载、安装、复制、修改或使用本软件，即视为同意本协议全部条款。
+
+一、免费使用许可（允许）
+1. 个人、工作室、商铺（包括但不限于打印店、广告店、电商店铺、个体经营者等经营性场所）可以免费下载、安装、
+   运行本软件及其官方安装包，并将其用于自身的经营生产活动（例如为自己或客户制作发光字、立体字、标牌、车牌、
+   钥匙牌、班牌、名片座等 3D 模型并打印）。
+2. 允许查看、学习、修改本软件的源代码，并将修改后的版本用于第 1 条所述用途。
+3. 允许在保留本协议全文、保留原版权署名（羽电工作室 / SignForge 3D 及项目链接）的前提下，免费分发本软件
+   原版或修改版。
+
+二、禁止二次售卖（限制）
+未经羽电工作室书面授权，禁止任何形式的“二次售卖”及变相收费，包括但不限于：
+1. 出售、转售、出租、拍卖本软件本体、源代码、安装包或修改版 / 衍生版本；
+2. 将本软件或安装包上架至任何应用商店、付费资源站、网盘、电商平台、付费社群等渠道进行付费下载或付费分发；
+3. 将本软件与硬件、课程、服务等捆绑销售并据此直接收费；
+4. 去除、隐藏或篡改本软件中的版权署名、作者信息、本许可协议或“禁止二次售卖”提示；
+5. 以本软件名义进行虚假宣传、冒充官方或从事任何违法违规活动。
+
+三、免责声明
+本软件按“现状”提供，不附带任何明示或默示的担保。3D 打印与切片参数请自行核对，软件作者不对打印失败、
+模型误差、人身或财产损害、以及因使用本软件造成的任何直接或间接损失承担责任。
+
+四、第三方组件
+内置艺术字体来自 Google Fonts，遵循 SIL Open Font License 1.1。其他开源依赖（PySide6、fontTools、shapely、
+manifold3d、skia-pathops 等）遵循各自许可证。
+
+五、协议性质
+本协议为“源码公开（source-available）”的自定义许可，因包含“禁止二次售卖”限制，不属于 OSI 认可的开源许可。
+
+---
+English summary (for reference; the Chinese text prevails):
+
+You are FREE to download, install, use, study, modify and (with attribution and this license kept)
+redistribute SignForge 3D for personal, studio and commercial shop use — including using it to
+produce 3D-printed products for your own business or customers.
+
+You are NOT ALLOWED, without prior written permission from the author, to resell the software,
+its source code, installers or modified versions, to distribute it on any paid platform, to bundle
+it into paid offerings, or to remove the author's attribution and this license.
+
+The software is provided "AS IS", without warranty of any kind.

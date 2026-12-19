@@ -1,0 +1,112 @@
+{
+  "format": "SignForge 3D manifest",
+  "project": "名片座 · 单格 98×36×32",
+  "kind": "box",
+  "exported": "2026-12-20 03:07:17",
+  "unit": "millimeter",
+  "size_mm": [
+    120.0,
+    41.0,
+    46.0
+  ],
+  "parameters": {
+    "kind": "box",
+    "name": "名片座 · 单格 98×36×32",
+    "template": "holder_1",
+    "slots": 1,
+    "line_spacing": 1.3,
+    "relief_mode": "raised",
+    "font_path": "",
+    "font_index": 0,
+    "part_colors": {},
+    "printer_id": "bambu_a1",
+    "export_layout": "assembly",
+    "curve_tol": 0.03,
+    "explode": 0.0,
+    "width": 120.0,
+    "row_depth": 40.0,
+    "back_height": 46.0,
+    "front_height": 26.0,
+    "step_height": 12.0,
+    "lip_height": 6.0,
+    "lean_angle": 68.0,
+    "wall": 3.5,
+    "base_thickness": 2.6,
+    "corner_radius": 5.0,
+    "border_width": 2.0,
+    "border_inset": 3.0,
+    "text_height": 12.0,
+    "relief": 1.0,
+    "letter_spacing": 1.5,
+    "icon_size": 7.0,
+    "text": "羽电科技",
+    "border_enabled": true,
+    "icon": "star",
+    "icon2": "none",
+    "body_color": "#314A6B",
+    "border_color": "#2F7BFF",
+    "text_color": "#E5484D",
+    "icon_color": "#2F7BFF",
+    "font_id": "msyhbd.ttc#0"
+  },
+  "parts": [
+    {
+      "id": "B:body",
+      "name": "名片座主体",
+      "kind": "base",
+      "letter": 0,
+      "color": "#314A6B",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 168,
+      "watertight": true
+    },
+    {
+      "id": "B:border",
+      "name": "前面边框",
+      "kind": "base",
+      "letter": 0,
+      "color": "#2F7BFF",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 288,
+      "watertight": true
+    },
+    {
+      "id": "B:icon",
+      "name": "前面图标（star）",
+      "kind": "base",
+      "letter": 0,
+      "color": "#2F7BFF",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 336,
+      "watertight": true
+    },
+    {
+      "id": "B:text",
+      "name": "前面文字",
+      "kind": "base",
+      "letter": 0,
+      "color": "#E5484D",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 1160,
+      "watertight": true
+    }
+  ],
+  "issues": [
+    {
+      "level": "info",
+      "code": "card_fit",
+      "message": "格内净宽 113.0 mm，可放标准名片（90×54 mm）；各格底部容卡厚度 19.0 mm（约 47 张，按 0.4 mm/张估算）；斜靠角 68°。",
+      "letter": null,
+      "part_id": null,
+      "hint": ""
+    }
+  ]
+}

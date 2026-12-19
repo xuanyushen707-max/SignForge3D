@@ -1,0 +1,130 @@
+{
+  "format": "SignForge 3D manifest",
+  "project": "钥匙扣 · 圆牌 Ø46",
+  "kind": "sign",
+  "exported": "2026-12-20 02:48:34",
+  "unit": "millimeter",
+  "size_mm": [
+    46.0,
+    46.0,
+    4.0
+  ],
+  "parameters": {
+    "kind": "sign",
+    "name": "钥匙扣 · 圆牌 Ø46",
+    "template": "keyring_round",
+    "shape": "circle",
+    "width": 46,
+    "height": 46,
+    "thickness": 4.0,
+    "corner_radius": 23,
+    "border_enabled": true,
+    "border_width": 2.2,
+    "border_height": 1.0,
+    "border_inset": 2.8,
+    "text": "平安",
+    "font_id": "msyhbd.ttc#0",
+    "font_path": "",
+    "font_index": 0,
+    "text_height": 11.0,
+    "relief": 1.2,
+    "line_spacing": 1.3,
+    "letter_spacing": 1.0,
+    "icon": "none",
+    "icon_size": 8,
+    "icon2": "none",
+    "border2_enabled": false,
+    "border2_width": 1.2,
+    "border2_inset": 1.5,
+    "plate_mode": false,
+    "keyring": "top",
+    "relief_mode": "inlay",
+    "stand": {
+      "enabled": false,
+      "style": "rounded",
+      "width": 0.0,
+      "depth": 0.0,
+      "height": 18.0,
+      "radius": 8.0,
+      "step_height": 6.0,
+      "step_inset": 5.0,
+      "color": "#2B3440",
+      "wall": 2.4,
+      "top_thickness": 2.4,
+      "wire_hole_d": 5.0,
+      "wire_hole_enabled": true
+    },
+    "plate_color": "#1E4E79",
+    "border_color": "#F2C94C",
+    "text_color": "#FFF3F5",
+    "icon_color": "#F2C94C",
+    "structure": "emboss",
+    "mounts": [
+      {
+        "id": "h74c1dc",
+        "letter": 0,
+        "type": "through",
+        "x": 0.0,
+        "y": 18.0,
+        "diameter": 4.5,
+        "depth": 1.2,
+        "cb_diameter": 6.2,
+        "cb_depth": 1.2,
+        "enabled": true,
+        "label": "挂环孔"
+      }
+    ],
+    "printer_id": "bambu_a1",
+    "export_layout": "assembly",
+    "curve_tol": 0.03,
+    "explode": 0.0
+  },
+  "parts": [
+    {
+      "id": "S:plate",
+      "name": "标牌底板",
+      "kind": "base",
+      "letter": 0,
+      "color": "#1E4E79",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 4460,
+      "watertight": true
+    },
+    {
+      "id": "S:border",
+      "name": "边框（镶嵌）",
+      "kind": "base",
+      "letter": 0,
+      "color": "#F2C94C",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 2048,
+      "watertight": true
+    },
+    {
+      "id": "S:text",
+      "name": "文字（镶嵌）",
+      "kind": "base",
+      "letter": 0,
+      "color": "#FFF3F5",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 316,
+      "watertight": true
+    }
+  ],
+  "issues": [
+    {
+      "level": "info",
+      "code": "inlay_mode",
+      "message": "已启用镶嵌平齐：彩色图形作为独立零件嵌入底板顶面，与底板表面齐平（真实布尔挖槽 + 独立色块）。",
+      "letter": null,
+      "part_id": null,
+      "hint": ""
+    }
+  ]
+}

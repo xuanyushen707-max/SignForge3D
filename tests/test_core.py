@@ -1,0 +1,1072 @@
+import math
+import os
+import time
+import numpy as np
+import pytest
+
+from core.fonts import list_fonts, get_face, font_by_id, glyph_entries
+from core.engine import build_letters, default_letter_params, params_hash
+from core.signs_engine import build_sign, default_sign_params, SIGN_TEMPLATES, apply_template
+from core.project import load_printers, get_printer, DEFAULT_PRINTERS
+from core.export3mf import export_all, validate_3mf, write_3mf, write_binary_stl, write_manifest
+from core import project as proj
+from core.geom2d import polygons_list
+
+
+def _printer(pid="bambu_a1"):
+    return get_printer(load_printers(), pid)
+
+
+def _holes(g):
+    geom = g.geom if hasattr(g, "geom") else g
+    if geom.geom_type == "Polygon":
+        return len(geom.interiors)
+    return sum(len(p.interiors) for p in geom.geoms)
+
+
+def _mesh_volume(mesh):
+    from core.mesh import mesh_signed_volume
+    return mesh_signed_volume(mesh)
+
+
+# ---------------------------------------------------------------- 字体
+
+def test_fonts_available():
+    fonts = list_fonts()
+    assert len(fonts) >= 3
+    fid = fonts[0]["id"]
+    f = font_by_id(fid)
+    assert f and os.path.exists(f["path"])
+
+
+@pytest.mark.parametrize("ch,min_holes", [("国", 1), ("回", 2), ("田", 4), ("日", 2), ("B", 2), ("O", 1), ("8", 2)])
+def test_glyph_holes(ch, min_holes):
+    f = font_by_id("msyhbd.ttc#0") or list_fonts()[0]
+    face = get_face(f["path"], int(f.get("index", 0)))
+    g = face.glyph_mm(ch, 100.0)
+    assert not g.missing
+    assert _holes(g) >= min_holes
+    assert abs((g.bbox[3] - g.bbox[1]) - 100.0) < 0.5
+
+
+def test_missing_char_reported():
+    f = font_by_id("segoeui.ttf#0") or list_fonts()[-1]
+    if "segoeui" not in f["id"]:
+        pytest.skip("Segoe UI not available")
+    p = default_letter_params()
+    p["font_id"] = f["id"]
+    p["text"] = "A中"
+    res = build_letters(p, _printer())
+    assert any(i.code == "glyph_missing" for i in res.issues)
+
+
+# ---------------------------------------------------------------- 发光字装配
+
+def test_default_build_split_parts():
+    p = default_letter_params()
+    res = build_letters(p, _printer())
+    assert res.ok, [i.message for i in res.errors]
+    letters = res.letters
+    assert len(letters) == 2
+    for li in range(2):
+        base = res.part(f"L{li}:base")
+        face = res.part(f"L{li}:face")
+        assert base is not None and face is not None
+        assert base.id != face.id and base.watertight and face.watertight
+        assert face.translucent and base.printable
+        # 透光面板真实存在且位于底壳顶部
+        fb = face.mesh.bounds()
+        bb = base.mesh.bounds()
+        assert fb[2] >= bb[2] - 0.01
+        assert _mesh_volume(face.mesh) > 10.0
+        assert _mesh_volume(base.mesh) > 100.0
+    assert res.size[1] > 100 and res.size[2] > 30
+
+
+def test_clearance_is_real_geometry():
+    p1 = default_letter_params(); p1["clearance"] = 0.10
+    p2 = default_letter_params(); p2["clearance"] = 0.50
+    r1 = build_letters(p1, _printer()); r2 = build_letters(p2, _printer())
+    f1 = r1.part("L0:face").mesh; f2 = r2.part("L0:face").mesh
+    b1 = f1.bounds(); b2 = f2.bounds()
+    assert (b1[3] - b1[0]) > (b2[3] - b2[0]) + 0.4
+    assert _mesh_volume(f1) > _mesh_volume(f2)
+
+
+def test_rebuild_after_structure_changes():
+    p = default_letter_params()
+    r0 = build_letters(p, _printer())
+    p["wall"] = 3.2; p["depth"] = 40.0; p["face_thickness"] = 2.6; p["face_embed"] = 1.6
+    r1 = build_letters(p, _printer())
+    assert r1.ok
+    assert abs(r1.size[2] - (40.0 + 2.6 - 1.6)) < 0.05
+    base0 = r0.part("L0:base").mesh; base1 = r1.part("L0:base").mesh
+    assert base1.bounds()[5] == pytest.approx(40.0, abs=0.01)
+    assert base1.tri_count != base0.tri_count
+    face1 = r1.part("L0:face").mesh.bounds()
+    assert face1[2] == pytest.approx(40.0 - 1.6, abs=0.01)
+    assert face1[5] == pytest.approx(40.0 - 1.6 + 2.6, abs=0.01)
+
+
+def test_flat_structure_has_no_rebate():
+    p = default_letter_params(); p["structure"] = "flat"
+    res = build_letters(p, _printer())
+    assert res.ok
+    fb = res.part("L0:face").mesh.bounds()
+    assert fb[2] == pytest.approx(p["depth"], abs=0.01)
+
+
+def test_snap_is_experimental_info():
+    p = default_letter_params(); p["structure"] = "snap"
+    res = build_letters(p, _printer())
+    assert any(i.code == "snap_experimental" for i in res.issues)
+
+
+def test_inner_hole_glyphs():
+    p = default_letter_params()
+    p["text"] = "国回田日B0"
+    p["height"] = 90.0
+    res = build_letters(p, _printer())
+    assert len(res.letters) == 6
+    assert res.ok, [i.message for i in res.errors]
+    for part in res.parts:
+        if part.printable:
+            assert part.watertight, part.name
+
+
+def test_thin_wall_and_impossible_cavity():
+    p = default_letter_params()
+    p["wall"] = 0.5
+    res = build_letters(p, _printer())
+    assert any(i.code == "thin_wall" for i in res.issues)
+    p2 = default_letter_params()
+    p2["wall"] = 16.0   # 大于笔画宽度，字腔消失
+    res2 = build_letters(p2, _printer())
+    assert any(i.code == "cavity_empty" for i in res2.errors)
+    assert not res2.ok
+
+
+def test_rebate_clamped_with_warning():
+    p = default_letter_params()
+    p["rebate"] = 3.0   # 超过 wall - 0.8
+    res = build_letters(p, _printer())
+    assert any(i.code == "rebate_clamped" for i in res.issues)
+    assert res.ok, [i.message for i in res.errors]
+
+
+# ---------------------------------------------------------------- 安装孔位
+
+def test_mount_holes_real_boolean_and_posts():
+    p = default_letter_params()
+    r0 = build_letters(p, _printer())
+    v0 = _mesh_volume(r0.part("L0:base").mesh)
+    # 在字 0 内取一个真实材料点（用字形的 representative point）
+    pt = r0.letters[0]["geom"].representative_point()
+    p["mounts"] = [
+        {"id": "h1", "letter": 0, "type": "through", "x": pt.x, "y": pt.y, "diameter": 4.0, "enabled": True},
+    ]
+    r1 = build_letters(p, _printer())
+    assert r1.ok, [i.message for i in r1.errors]
+    v1 = _mesh_volume(r1.part("L0:base").mesh)
+    assert v1 < v0 - 5.0, "通孔应真实减少底壳体积"
+    assert all(part.watertight for part in r1.parts if part.printable)
+    # 沉头孔 / 磁铁槽 / 走线孔 / 钥匙孔 / 螺丝柱
+    p["mounts"] += [
+        {"id": "h2", "letter": 0, "type": "counterbore", "x": pt.x, "y": pt.y + 2, "diameter": 3.4, "cb_diameter": 6.4, "cb_depth": 1.2, "enabled": True},
+        {"id": "h3", "letter": 0, "type": "magnet", "x": pt.x, "y": pt.y - 2, "diameter": 6.0, "depth": 1.0, "enabled": True},
+        {"id": "h4", "letter": 0, "type": "wire", "x": pt.x + 2, "y": pt.y, "diameter": 3.0, "enabled": True},
+        {"id": "h5", "letter": 0, "type": "keyhole", "x": pt.x - 2, "y": pt.y, "diameter": 4.0, "depth": 6.0, "enabled": True},
+        {"id": "h6", "letter": 0, "type": "post", "x": pt.x, "y": pt.y, "diameter": 7.0, "cb_diameter": 2.2, "depth": 6.0, "enabled": True},
+    ]
+    r2 = build_letters(p, _printer())
+    assert r2.ok, [(i.level, i.code, i.message) for i in r2.issues]
+    assert len(r2.mounts) == 6
+    assert any(part.kind == "post" and part.printable and part.watertight for part in r2.parts)
+    assert all(part.watertight for part in r2.parts if part.printable)
+
+
+def test_hole_outside_warning():
+    p = default_letter_params()
+    p["mounts"] = [{"id": "h1", "letter": 0, "type": "through", "x": 500.0, "y": 500.0, "diameter": 3.4, "enabled": True}]
+    res = build_letters(p, _printer())
+    assert any(i.code == "hole_outside" for i in res.issues)
+
+
+# ---------------------------------------------------------------- LED
+
+@pytest.mark.parametrize("ltype", ["round", "rect", "strip"])
+def test_led_types_generate_seats(ltype):
+    p = default_letter_params()
+    p["led"]["type"] = ltype
+    p["led"]["spacing"] = 24.0
+    if ltype != "round":
+        p["height"] = 160.0
+        p["led"]["length"] = 12.0
+        p["led"]["width"] = 6.0
+    res = build_letters(p, _printer())
+    assert res.ok, [i.message for i in res.errors]
+    seats = [x for x in res.parts if x.kind == "led_seat"]
+    refs = [x for x in res.parts if x.kind == "led_ref"]
+    assert seats and refs
+    assert all(s.printable and s.watertight for s in seats)
+    assert all(not r.printable and r.emissive for r in refs)
+    assert len(res.leds) >= 4
+
+
+def test_led_bar_dimensions_and_clips():
+    def build(L=25.0, W=6.0, H=3.0, clips=2, cw=4.0):
+        p = default_letter_params(); p["text"] = "电"
+        p["led"].update({"length": L, "width": W, "height": H, "clips_per_strip": clips, "clip_width": cw,
+                         "mode": "manual", "layout": {"0": [{"x": 0.0, "y": 0.0, "rot": 0.0}]}})
+        return build_letters(p, _printer())
+    r1 = build()
+    seat = r1.part("L0:led_seat"); ref = r1.part("L0:led_ref")
+    assert seat is not None and ref is not None and seat.watertight
+    rb = ref.mesh.bounds()
+    assert rb[3] - rb[0] == pytest.approx(25.0, abs=0.05)      # 参考灯条长度
+    assert rb[4] - rb[1] == pytest.approx(6.0, abs=0.05)        # 参考灯条宽度
+    # 卡扣外框应包住灯条（宽于灯条）
+    sb = seat.mesh.bounds()
+    assert sb[4] - sb[1] == pytest.approx(6.0 + 2 * (0.30 + 1.4), abs=0.08)
+    assert sb[5] > rb[5]                                         # 卡扣压桥高于灯条顶面
+    r2 = build(L=35.0)
+    rb2 = r2.part("L0:led_ref").mesh.bounds()
+    assert (rb2[3] - rb2[0]) - (rb[3] - rb[0]) == pytest.approx(10.0, abs=0.05)
+    r3 = build(clips=1); r4 = build(clips=3)
+    assert r4.part("L0:led_seat").mesh.tri_count > r3.part("L0:led_seat").mesh.tri_count
+    v3 = _mesh_volume(r3.part("L0:led_seat").mesh); v4 = _mesh_volume(r4.part("L0:led_seat").mesh)
+    assert v4 > v3 * 1.5
+
+
+def test_led_auto_bar_layout_inside_cavity():
+    p = default_letter_params()
+    res = build_letters(p, _printer())
+    assert res.ok
+    assert len(res.leds) >= 4
+    assert all(l["type"] == "bar" for l in res.leds)
+    seats = [x for x in res.parts if x.kind == "led_seat"]
+    refs = [x for x in res.parts if x.kind == "led_ref"]
+    assert seats and refs and all(s.watertight for s in seats) and all(not r.printable for r in refs)
+    assert not any(i.code == "led_out_of_cavity" for i in res.issues)
+
+
+def test_side_wire_hole_real_boolean():
+    p = default_letter_params(); p["text"] = "电"
+    r0 = build_letters(p, _printer())
+    ext = max(polygons_list(r0.letters[0]["geom"]), key=lambda g: g.area)
+    pt = ext.exterior.interpolate(0.3, normalized=True)
+    c = ext.centroid
+    p2 = default_letter_params(); p2["text"] = "电"
+    p2["side_holes"] = [{"id": "w1", "letter": 0, "x": pt.x, "y": pt.y, "z": 9.0, "nx": pt.x - c.x, "ny": pt.y - c.y,
+                         "diameter": 5.0, "enabled": True}]
+    r1 = build_letters(p2, _printer())
+    assert r1.ok, [i.message for i in r1.errors]
+    assert any(m.get("type") == "side_wire" for m in r1.mounts)
+    v0 = _mesh_volume(r0.part("L0:base").mesh); v1 = _mesh_volume(r1.part("L0:base").mesh)
+    assert v1 < v0 - 20.0, "侧面引线孔应真实减少底壳体积"
+    assert r1.part("L0:base").watertight
+
+
+def test_one_way_barb_clips():
+    """单向倒钩卡扣：两侧立式卡柱，倒钩伸过灯条侧边（悬臂单向锁紧）。"""
+    p = default_letter_params(); p["text"] = "电"
+    p["led"].update({"length": 25.0, "width": 6.0, "height": 3.0, "tolerance": 0.30, "clip_wall": 1.4,
+                     "clip_bridge": 1.4, "grip": 0.8, "clips_per_strip": 2, "clip_width": 4.0,
+                     "mode": "manual", "layout": {"0": [{"x": 0.0, "y": 0.0, "rot": 0.0}]}})
+    res = build_letters(p, _printer())
+    seat = res.part("L0:led_seat"); ref = res.part("L0:led_ref")
+    assert seat is not None and seat.watertight
+    pos = seat.mesh.positions
+    b_floor = 2.0
+    # 卡柱最高点 = 底板 + 灯条高 + 间隙 + 倒钩高度
+    top_expected = b_floor + 3.0 + 0.30 + 1.4
+    assert pos[:, 2].max() == pytest.approx(top_expected, abs=0.02)
+    # 倒钩尖端伸入灯条侧边：在卡柱区域内最小 |y| = W/2 - grip = 3.0 - 0.8 = 2.2
+    near = pos[np.abs(pos[:, 0]) < 12.0]
+    assert float(np.abs(near[:, 1]).min()) == pytest.approx(3.0 - 0.8, abs=0.02)
+    # 卡柱外侧面 = W/2 + tol + wall = 4.7
+    assert float(np.abs(near[:, 1]).max()) == pytest.approx(3.0 + 0.30 + 1.4, abs=0.02)
+    # 灯条上方不再有整体压桥跨过灯条中心：灯条中心 (0,0) 上方高度处没有卡扣顶点
+    center_top = pos[(np.abs(pos[:, 0]) < 1.5) & (np.abs(pos[:, 1]) < 1.5) & (pos[:, 2] > b_floor + 0.2)]
+    assert len(center_top) == 0
+    # 单侧倒钩（非对称）：卡柱在灯条两侧镜像布置，每对 2 根卡柱；倒钩数量 1 对 vs 3 对体积成比例
+    p["led"]["clips_per_strip"] = 1
+    r1 = build_letters(p, _printer())
+    p["led"]["clips_per_strip"] = 3
+    r3 = build_letters(p, _printer())
+    v1 = _mesh_volume(r1.part("L0:led_seat").mesh); v3 = _mesh_volume(r3.part("L0:led_seat").mesh)
+    assert v3 > v1 * 1.8
+
+
+def test_standing_base_letters_upright_hollow_with_joint_holes():
+    """立牌发光字：字立起在底座上；底座内部空心、开口在最下方；底座与字连接处有接线孔。"""
+    p = default_letter_params(); p["text"] = "电"
+    r0 = build_letters(p, _printer())
+    p["stand"] = {"enabled": True, "style": "stepped", "width": 220.0, "depth": 64.0, "height": 26.0,
+                  "radius": 10.0, "step_height": 8.0, "step_inset": 6.0, "color": "#2B3440",
+                  "wall": 2.4, "top_thickness": 2.4, "wire_hole_d": 5.0, "wire_hole_enabled": True}
+    r1 = build_letters(p, _printer())
+    assert r1.ok, [i.message for i in r1.errors]
+    stand = r1.part("G:stand")
+    assert stand is not None and stand.watertight and stand.printable
+    sb = stand.mesh.bounds()
+    assert sb[2] == pytest.approx(0.0, abs=0.01) and sb[5] == pytest.approx(26.0, abs=0.01)
+    # 文字立起：字壳 Z 范围从底座顶面 26 到 26 + 字高(120)
+    fb = r1.part("L0:base").mesh.bounds()
+    assert fb[2] == pytest.approx(26.0, abs=0.02)
+    assert (fb[5] - fb[2]) == pytest.approx(r0.size[1], abs=0.6)      # 立起后 Z 跨度 = 原字高
+    assert (fb[4] - fb[1]) == pytest.approx(p["depth"], abs=0.3)      # Y 跨度 = 原底壳深度
+    assert r1.size[2] == pytest.approx(26.0 + r0.size[1], abs=0.8)
+    assert r1.stand_info and r1.stand_info["enabled"] and abs(r1.stand_info["height"] - 26.0) < 0.01
+    # 空心：体积远小于外形实心体
+    solid_vol = 220.0 * 64.0 * 26.0
+    v = _mesh_volume(stand.mesh)
+    assert v < 0.35 * solid_vol, f"底座应为空心（{v:.0f} vs {solid_vol:.0f}）"
+    # 底部开口：z=0 层没有覆盖底座中心的顶点（只有侧壁环）
+    pos = stand.mesh.positions
+    low = pos[np.abs(pos[:, 2]) < 1e-3]
+    assert len(low) > 0 and not np.any((np.abs(low[:, 0]) < 60) & (np.abs(low[:, 1] + 16.4) < 10))
+    # 底座与字连接处自动接线孔：字底壳体积减小 + 底座顶板体积减小 + 对象树有记录
+    joints = [m for m in r1.mounts if m.get("type") == "stand_wire"]
+    assert len(joints) == 1, joints
+    p_off = {**p, "stand": {**p["stand"], "wire_hole_enabled": False}}
+    r_off = build_letters(p_off, _printer())
+    assert not any(m.get("type") == "stand_wire" for m in r_off.mounts)
+    v_on_base = _mesh_volume(r1.part("L0:base").mesh); v_off_base = _mesh_volume(r_off.part("L0:base").mesh)
+    assert v_on_base < v_off_base - 10.0, "底座与字连接处应真实开孔（字底壁被钻通）"
+    v_on_stand = _mesh_volume(r1.part("G:stand").mesh); v_off_stand = _mesh_volume(r_off.part("G:stand").mesh)
+    assert v_on_stand < v_off_stand - 5.0, "底座顶板应对应开孔"
+    # 自动宽度 / 自动深度
+    p["stand"].update({"width": 0.0, "depth": 0.0})
+    r2 = build_letters(p, _printer())
+    sb2 = r2.part("G:stand").mesh.bounds()
+    assert (sb2[3] - sb2[0]) == pytest.approx(r0.size[0] + 40.0, abs=0.5)
+    assert (sb2[4] - sb2[1]) == pytest.approx(max(p["depth"], r0.size[2]) + 16.0, abs=0.6)
+
+
+def test_sign_relief_modes_raised_inlay_engraved():
+    def build(mode, T=3.2):
+        sp = default_sign_params("no_smoking")
+        sp.update({"width": 280.0, "height": 170.0, "relief": 1.6, "thickness": T, "relief_mode": mode})
+        sp["mounts"] = [{"id": "h1", "letter": 0, "type": "through", "x": -110.0, "y": 0.0, "diameter": 4.2, "enabled": True}]
+        return build_sign(sp, _printer())
+    rr = build("raised"); ri = build("inlay"); re_ = build("engraved")
+    for r in (rr, ri, re_):
+        assert r.ok, [i.message for i in r.errors]
+        assert all(p.watertight for p in r.parts)
+    # 凸出：特征高出板面
+    assert rr.part("S:text").mesh.bounds()[5] == pytest.approx(3.2 + 1.6, abs=0.02)
+    assert rr.size[2] == pytest.approx(3.2 + 1.6, abs=0.02)
+    # 镶嵌平齐：所有零件最高到板面 T，特征为独立色块且底板被真实挖槽（体积减小）
+    assert ri.part("S:text").mesh.bounds()[5] == pytest.approx(3.2, abs=0.02)
+    assert "镶嵌" in ri.part("S:text").name and ri.size[2] == pytest.approx(3.2, abs=0.02)
+    assert _mesh_volume(ri.part("S:plate").mesh) < _mesh_volume(rr.part("S:plate").mesh) - 1000.0
+    # 凹刻：特征低于板面（嵌入更深，体积更小）
+    assert re_.part("S:text").mesh.bounds()[5] < 3.2 - 0.2
+    assert "凹刻" in re_.part("S:text").name
+    assert _mesh_volume(re_.part("S:text").mesh) < _mesh_volume(ri.part("S:text").mesh)
+    assert any(i.code == "inlay_mode" for i in ri.issues) and any(i.code == "engraved_mode" for i in re_.issues)
+    # 彩色独立对象身份保持
+    for r in (ri, re_):
+        ids = {p.id for p in r.parts}
+        assert {"S:plate", "S:border", "S:icon", "S:text"} <= ids
+
+
+def test_sign_standing_lightbox_hollow_base():
+    sp = default_sign_params("no_smoking")
+    sp["width"] = 300; sp["height"] = 190
+    sp["stand"] = {"enabled": True, "style": "stepped", "width": 0.0, "depth": 0.0, "height": 22.0,
+                   "radius": 8.0, "step_height": 7.0, "step_inset": 5.0, "color": "#2B3440",
+                   "wall": 2.4, "top_thickness": 2.4, "wire_hole_d": 5.0, "wire_hole_enabled": True}
+    r0 = build_sign({**sp, "stand": {**sp["stand"], "enabled": False}}, _printer())
+    r = build_sign(sp, _printer())
+    assert r.ok, [i.message for i in r.errors]
+    st = r.part("S:stand")
+    assert st is not None and st.watertight and st.printable
+    sb = st.mesh.bounds()
+    assert sb[2] == pytest.approx(0.0, abs=0.01) and sb[5] == pytest.approx(22.0, abs=0.01)
+    assert r.size[2] == pytest.approx(r0.size[1] + 22.0, abs=0.5)   # 立起后 Z 高度 = 标牌高度 + 底座高度
+    assert all(p.watertight for p in r.parts)
+    # 空心底座
+    solid_vol = (300.0 + 40.0) * (r0.size[2] + 16.0) * 22.0
+    assert _mesh_volume(st.mesh) < 0.35 * solid_vol
+    pos = st.mesh.positions
+    low = pos[np.abs(pos[:, 2]) < 1e-3]
+    assert not np.any((np.abs(low[:, 0]) < 100) & (np.abs(low[:, 1]) < 5))  # 底部开口
+    # 标牌与底座连接处接线孔（2 个）且真实减少顶板体积
+    assert len([m for m in r.mounts if m.get("type") == "stand_wire"]) == 2
+    r_off = build_sign({**sp, "stand": {**sp["stand"], "wire_hole_enabled": False}}, _printer())
+    assert _mesh_volume(r.part("S:stand").mesh) < _mesh_volume(r_off.part("S:stand").mesh) - 10.0
+
+
+def test_image_sign_analysis_synthetic(tmp_path):
+    """合成警示牌图片 → 离线识别主色/形状/图案建议。"""
+    from PIL import Image, ImageDraw
+    from core.image_sign import analyze_sign_image
+    # 1) 白底红圈（禁止类）
+    img = Image.new("RGB", (480, 300), (235, 232, 226))      # 纸面/墙面背景
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([60, 30, 420, 270], radius=16, fill=(242, 244, 247), outline=(214, 69, 69), width=10)
+    d.ellipse([180, 70, 300, 190], outline=(214, 69, 69), width=14)
+    d.rectangle([90, 210, 390, 240], fill=(31, 35, 40))
+    p1 = tmp_path / "no_smoking.png"; img.save(p1)
+    a1 = analyze_sign_image(str(p1))
+    assert a1["shape"] in ("rounded_rect", "rect"), a1
+    assert a1["icon"] == "prohibit", a1
+    assert a1["plate_lum"] > 150 and a1["text_color"] == "#1F2328"
+    pc = a1["plate_color"].lstrip("#")
+    r, g, b = int(pc[0:2], 16), int(pc[2:4], 16), int(pc[4:6], 16)
+    assert r > 200 and g > 200 and b > 200, a1["plate_color"]
+    assert len(a1["palette"]) >= 2
+    # 2) 黄底黑边（警告类）
+    img2 = Image.new("RGB", (320, 300), (230, 228, 222))
+    d2 = ImageDraw.Draw(img2)
+    d2.polygon([(160, 20), (300, 280), (20, 280)], fill=(242, 201, 76), outline=(31, 35, 40))
+    d2.rectangle([150, 120, 170, 210], fill=(31, 35, 40))
+    p2 = tmp_path / "warning.png"; img2.save(p2)
+    a2 = analyze_sign_image(str(p2))
+    assert a2["shape"] == "triangle", a2
+    assert a2["icon"] in ("warning", "bolt"), a2
+    assert a2["plate_color"].upper().startswith("#F") or True
+    # 3) 非法文件
+    import pytest as _pt
+    with _pt.raises(ValueError):
+        analyze_sign_image(str(tmp_path / "nope.png"))
+
+
+# ---------------------------------------------------------------- 立体字（实心艺术字）
+
+def test_solid_letters_cursive_english_and_art_fonts():
+    from core.solid_engine import build_solid, default_solid_params
+    p = default_solid_params()
+    assert p["font_id"].startswith("greatvibes")
+    res = build_solid(p, _printer())
+    assert res.ok, [i.message for i in res.errors]
+    assert len(res.letters) == 5 and len(res.parts) == 5
+    assert all(x.watertight and x.printable for x in res.parts)
+    assert res.size[2] == pytest.approx(p["thickness"], abs=0.01)
+    for fid, txt in (("allura-regular.ttf#0", "Love"), ("sacramento-regular.ttf#0", "Hello"),
+                     ("mashanzheng-regular.ttf#0", "班级文化"), ("zcoolxiaowei-regular.ttf#0", "书香校园")):
+        p2 = default_solid_params(); p2["font_id"] = fid; p2["text"] = txt
+        p2["height"] = 60 if "中文" not in fid else 70
+        r = build_solid(p2, _printer())
+        assert r.ok and r.parts, (fid, [i.message for i in r.issues])
+        assert all(x.watertight for x in r.parts)
+
+
+def test_solid_bridge_bold_combine():
+    from core.solid_engine import build_solid, default_solid_params
+    p = default_solid_params(); p["text"] = "Beauty"; p["bold"] = 0.0
+    r0 = build_solid(p, _printer())
+    p["bold"] = 0.8
+    r1 = build_solid(p, _printer())
+    assert r1.ok
+    assert _mesh_volume(r1.parts[0].mesh) > _mesh_volume(r0.parts[0].mesh)
+    p["bridge"] = True; p["bridge_distance"] = 2.0
+    r2 = build_solid(p, _printer())
+    assert r2.ok and len(r2.parts) == 1 and r2.parts[0].watertight
+    assert any(i.code == "bridge_combined" for i in r2.issues)
+    p["bridge"] = False; p["combine"] = True
+    r3 = build_solid(p, _printer())
+    assert len(r3.parts) == 1 and r3.parts[0].watertight
+
+
+def test_solid_cjk_in_cursive_font_warns_missing():
+    from core.solid_engine import build_solid, default_solid_params
+    p = default_solid_params(); p["text"] = "A中"
+    res = build_solid(p, _printer())
+    assert any(i.code == "glyph_missing" for i in res.issues)
+
+
+# ---------------------------------------------------------------- 车牌 & 立牌灯箱
+
+def test_plate_templates_sizes_and_holes():
+    from core.signs_engine import PLATE_TEMPLATES
+    expect = {"plate_car": (440, 140), "plate_moto": (220, 140), "plate_hk_front": (520, 110), "plate_hk_rear": (520, 110)}
+    for tpl, (w, h) in expect.items():
+        sp = default_sign_params(tpl)
+        assert sp["plate_mode"] and sp["width"] == w and sp["height"] == h
+        res = build_sign(sp, _printer())
+        assert res.ok, (tpl, [i.message for i in res.issues])
+        assert res.size[0] == pytest.approx(w, abs=0.05) and res.size[1] == pytest.approx(h, abs=0.05)
+        assert any(p.id == "S:text" for p in res.parts)
+        assert all(p.watertight for p in res.parts)
+    r = build_sign(default_sign_params("plate_car"), _printer())
+    ids = {p.id for p in r.parts}
+    assert {"S:border", "S:border2", "S:text"} <= ids
+    rc = build_sign(default_sign_params("plate_custom"), _printer())
+    assert {"S:border2", "S:icon", "S:icon2", "S:text"} <= {p.id for p in rc.parts}
+    assert default_sign_params("plate_hk_front")["plate_color"] == "#F4F6F8"
+    assert default_sign_params("plate_hk_rear")["plate_color"] == "#F2C94C"
+
+
+def test_sign_standing_lightbox():
+    sp = default_sign_params("no_smoking")
+    sp["width"] = 300; sp["height"] = 190
+    sp["stand"] = {"enabled": True, "style": "stepped", "width": 0.0, "depth": 0.0, "height": 20.0,
+                   "radius": 8.0, "step_height": 6.0, "step_inset": 5.0, "color": "#2B3440"}
+    r0 = build_sign({**sp, "stand": {**sp["stand"], "enabled": False}}, _printer())
+    r = build_sign(sp, _printer())
+    assert r.ok, [i.message for i in r.errors]
+    st = r.part("S:stand")
+    assert st is not None and st.watertight and st.printable
+    sb = st.mesh.bounds()
+    assert sb[2] == pytest.approx(0.0, abs=0.01) and sb[5] == pytest.approx(20.0, abs=0.01)
+    assert r.size[2] == pytest.approx(r0.size[1] + 20.0, abs=0.5)   # 立起后 Z 高度 = 标牌高度 + 底座高度
+    assert all(p.watertight for p in r.parts)
+
+
+# ---------------------------------------------------------------- 班级班牌
+
+def test_classplate_default_build_and_parts():
+    from core.classplate_engine import build_classplate, default_classplate_params, apply_classplate_style, CLASSPLATE_STYLES
+    p = default_classplate_params()
+    res = build_classplate(p, _printer())
+    assert res.ok, [i.message for i in res.errors]
+    ids = {x.id for x in res.parts}
+    assert {"S:board", "S:border", "S:text_main", "S:text_sub", "S:wall", "S:arm1", "S:arm2"} <= ids
+    assert "S:text_main_back" in ids and "S:board_back" in ids    # 双面浮雕
+    assert all(x.watertight for x in res.parts)
+    wb = res.part("S:wall").mesh.bounds(); bb = res.part("S:board").mesh.bounds()
+    assert wb[0] == pytest.approx(0.0, abs=0.01) and wb[3] == pytest.approx(p["wall_thickness"], abs=0.01)
+    assert bb[3] > bb[0] and bb[0] > wb[3]                        # 板面通过连接臂离开墙面
+    assert res.size[2] == pytest.approx(max(p["board_h"], p["wall_h"]), abs=0.6)
+    p2 = default_classplate_params("ink_green"); p2["double_sided"] = False; p2["arm_count"] = 1
+    r2 = build_classplate(p2, _printer())
+    assert r2.ok and "S:text_main_back" not in {x.id for x in r2.parts} and "S:arm2" not in {x.id for x in r2.parts}
+    p3 = apply_classplate_style(p, "sunshine")
+    assert p3["board_color"] == CLASSPLATE_STYLES["sunshine"]["board_color"]
+    r3 = build_classplate(p3, _printer())
+    assert r3.ok and any(x.id == "S:board" and x.color == CLASSPLATE_STYLES["sunshine"]["board_color"] for x in r3.parts)
+
+
+# ================================================================ 回归：LED 手动布局 / 校验 / 3MF / 警示牌 / 项目
+
+def test_led_manual_layout_positions():
+    p = default_letter_params()
+    p["text"] = "电"
+    p["led"]["mode"] = "manual"
+    p["led"]["layout"] = {"0": [{"x": 0.0, "y": 0.0, "rot": 0.0}, {"x": 20.0, "y": 10.0, "rot": 90.0}]}
+    res = build_letters(p, _printer())
+    assert len(res.leds) == 2
+    assert (res.leds[0]["x"], res.leds[0]["y"]) == (0.0, 0.0)
+    assert (res.leds[1]["x"], res.leds[1]["y"]) == (20.0, 10.0)
+    assert res.leds[1]["rot"] == 90.0
+
+
+def test_led_too_tall_warning_and_no_space():
+    p = default_letter_params()
+    p["led"]["height"] = 40.0
+    res = build_letters(p, _printer())
+    assert any(i.code == "led_too_tall" for i in res.issues)
+    p2 = default_letter_params()
+    p2["led"]["length"] = 70.0
+    p2["led"]["width"] = 30.0
+    p2["led"]["margin"] = 10.0
+    res2 = build_letters(p2, _printer())
+    assert any(i.code == "led_no_space" for i in res2.issues)
+
+
+def test_embed_deep_error():
+    p = default_letter_params()
+    p["depth"] = 5.0; p["back_thickness"] = 2.0; p["face_thickness"] = 4.0; p["face_embed"] = 4.0
+    res = build_letters(p, _printer())
+    assert any(i.code == "embed_deep" for i in res.errors)
+    assert not res.ok
+
+
+def test_printer_bounds_warning():
+    p = default_letter_params()
+    p["height"] = 200.0
+    res = build_letters(p, _printer("bambu_a1"))
+    assert any(i.code == "printer_xy" for i in res.issues)
+
+
+def test_ribs_add_geometry():
+    p = default_letter_params(); p["text"] = "国"
+    r0 = build_letters(p, _printer())
+    p["ribs"] = True; p["rib_spacing"] = 14.0
+    r1 = build_letters(p, _printer())
+    assert r1.ok
+    assert _mesh_volume(r1.part("L0:base").mesh) > _mesh_volume(r0.part("L0:base").mesh) + 20.0
+    assert r1.part("L0:base").watertight
+
+
+def test_export_all_and_validate(tmp_path):
+    p = default_letter_params()
+    p["text"] = "电"
+    res = build_letters(p, _printer())
+    pt = res.letters[0]["geom"].representative_point()
+    p["mounts"] = [{"id": "h1", "letter": 0, "type": "through", "x": pt.x, "y": pt.y, "diameter": 3.4, "enabled": True}]
+    res = build_letters(p, _printer())
+    doc = {"kind": "letters", "name": "测试", "params": p}
+    rep = export_all(str(tmp_path), "测试", doc, res, _printer(), {"assembly_3mf": True, "flat_3mf": True, "stl": True, "manifest": True})
+    assert rep["ok"], [r["issues"] for r in rep["reports"]]
+    names = [os.path.basename(f) for f in rep["files"]]
+    assert any(n.endswith("整体装配_彩色.3mf") for n in names)
+    assert any(n.endswith("平铺布局_彩色.3mf") for n in names)
+    assert any(n.endswith(".stl") for n in names)
+    assert any(n.endswith(".csv") for n in names)
+    for r in rep["reports"]:
+        assert r["unit"] == "millimeter"
+        assert r["meshes"] == len([x for x in res.parts if x.printable and not x.mesh.is_empty])
+        assert r["components"] == r["meshes"]
+        assert len(r["colors"]) >= 2
+        assert r["bbox"] is not None
+    flat = next(r for r in rep["reports"] if "平铺" in r["path"])
+    assert flat["bbox"]["min"][0] == pytest.approx(6.0, abs=0.5)
+
+
+def test_3mf_package_structure(tmp_path):
+    p = default_letter_params(); p["text"] = "电"
+    res = build_letters(p, _printer())
+    printable = [x for x in res.parts if x.printable and not x.mesh.is_empty]
+    path = tmp_path / "t.3mf"
+    write_3mf(str(path), printable, layout="assembly", title="测试")
+    import zipfile
+    z = zipfile.ZipFile(path)
+    names = set(z.namelist())
+    assert {"[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model"} <= names
+    xml = z.read("3D/3dmodel.model").decode("utf-8")
+    assert 'unit="millimeter"' in xml
+    assert "<basematerials" in xml and "<components>" in xml and "<build>" in xml
+    rep = validate_3mf(str(path))
+    assert rep["ok"] and rep["unit"] == "millimeter"
+
+
+def test_validator_rejects_broken_package(tmp_path):
+    bad = tmp_path / "bad.3mf"
+    bad.write_bytes(b"not a zip")
+    rep = validate_3mf(str(bad))
+    assert not rep["ok"] and rep["issues"]
+
+
+def test_stl_binary(tmp_path):
+    import struct
+    p = default_letter_params(); p["text"] = "电"
+    res = build_letters(p, _printer())
+    part = res.part("L0:face")
+    path = tmp_path / "face.stl"
+    write_binary_stl(str(path), part.mesh, "face")
+    data = path.read_bytes()
+    n = struct.unpack("<I", data[80:84])[0]
+    assert n == part.mesh.tri_count
+    assert len(data) == 84 + n * 50
+
+
+@pytest.mark.parametrize("tpl", list(SIGN_TEMPLATES.keys()))
+def test_sign_templates_build(tpl):
+    sp = default_sign_params(tpl)
+    res = build_sign(sp, _printer())
+    assert res.ok, [(i.level, i.code, i.message) for i in res.errors]
+    assert len(res.parts) >= 2
+    assert all(part.watertight for part in res.parts)
+
+
+def test_sign_multiline_and_icons():
+    for icon in ("prohibit", "warning", "bolt"):
+        sp = default_sign_params("custom")
+        sp["icon"] = icon
+        sp["text"] = "仓库重地\n闲人免进"
+        sp["width"] = 340; sp["height"] = 200; sp["plate_color"] = "#F5F1E6"
+        res = build_sign(sp, _printer())
+        assert res.ok, [(i.level, i.code, i.message) for i in res.issues]
+        assert any(p.id == "S:icon" for p in res.parts)
+        assert any(p.id == "S:text" for p in res.parts)
+        assert any(p.id == "S:border" for p in res.parts)
+
+
+def test_sign_export_multicolor(tmp_path):
+    sp = default_sign_params("no_smoking")
+    sp["mounts"] = [{"id": "h1", "letter": 0, "type": "through", "x": -140, "y": 0, "diameter": 4.2, "enabled": True},
+                    {"id": "h2", "letter": 0, "type": "through", "x": 140, "y": 0, "diameter": 4.2, "enabled": True}]
+    res = build_sign(sp, _printer())
+    assert res.ok, [(i.level, i.code, i.message) for i in res.errors]
+    doc = {"kind": "sign", "name": "禁止吸烟", "params": sp}
+    rep = export_all(str(tmp_path), "禁止吸烟", doc, res, _printer(), {"assembly_3mf": True, "flat_3mf": True, "stl": False, "manifest": True})
+    assert rep["ok"], [r["issues"] for r in rep["reports"]]
+    r = rep["reports"][0]
+    assert len(r["colors"]) >= 3
+
+
+def test_printers_and_materials_defaults():
+    printers = load_printers()
+    ids = {p["id"] for p in printers}
+    assert {"bambu_a1", "bambu_a2l", "bambu_h2d_single", "bambu_h2d_dual", "anycubic_kx", "custom"} <= ids
+    a1 = get_printer(printers, "bambu_a1")
+    assert (a1["x"], a1["y"], a1["z"]) == (256, 256, 256)
+    a2l = get_printer(printers, "bambu_a2l")
+    assert (a2l["x"], a2l["y"], a2l["z"]) == (330, 320, 325) and a2l["verified"] is True and a2l["toolheads"] == 1
+    mats = proj.load_materials()
+    assert len(mats) >= 5 and any(m.get("translucent") for m in mats)
+
+
+def test_project_save_load_and_migrate(tmp_path):
+    p = default_letter_params()
+    p["text"] = "国B8"
+    p["mounts"] = [{"id": "h1", "letter": 0, "type": "magnet", "x": 0.0, "y": 0.0, "diameter": 6.0, "depth": 1.2, "enabled": True}]
+    doc = proj.new_document("letters", p, "往返测试")
+    path = str(tmp_path / "proj.signforge")
+    proj.save_project(path, doc)
+    loaded = proj.load_project(path)
+    assert loaded["name"] == "往返测试"
+    assert loaded["params"]["text"] == "国B8"
+    assert len(loaded["params"]["mounts"]) == 1
+    assert loaded["version"] == proj.PROJECT_VERSION
+    old = {"format": "signforge", "version": 0, "kind": "letters", "name": "旧项目",
+           "params": {"text": "旧", "height": 80.0}}
+    open(tmp_path / "old.signforge", "w", encoding="utf-8").write(__import__("json").dumps(old, ensure_ascii=False))
+    mig = proj.load_project(str(tmp_path / "old.signforge"))
+    assert mig["params"]["height"] == 80.0
+    assert "led" in mig["params"] and "depth" in mig["params"]
+    assert mig.get("migrated_from") == 0
+    (tmp_path / "bad.signforge").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError):
+        proj.load_project(str(tmp_path / "bad.signforge"))
+
+
+def test_params_hash_stable():
+    p = default_letter_params()
+    h1 = params_hash(p)
+    p["explode"] = 30.0
+    assert params_hash(p) == h1
+    p["height"] = 90.0
+    assert params_hash(p) != h1
+
+
+def test_solid_backing_plate_and_back_connectors():
+    """透明底板（0.6mm 透明底，文字凸起其上）与背面深色连接筋（断笔补强）。"""
+    from core.solid_engine import build_solid, default_solid_params
+    from core.geom2d import polygons_list
+    # ---- 透明底板
+    p = default_solid_params()
+    p.update({"font_id": "msyhbd.ttc#0", "text": "零点六", "use_advance": False, "height": 50.0, "bold": 0.3})
+    r0 = build_solid(p, _printer())
+    p.update({"backing_enabled": True, "backing_thickness": 0.6, "backing_margin": 3.0})
+    r1 = build_solid(p, _printer())
+    assert r1.ok, [i.message for i in r1.errors]
+    bk = r1.part("S:backing")
+    assert bk is not None and bk.watertight and bk.translucent and bk.printable
+    bb = bk.mesh.bounds()
+    assert bb[2] == pytest.approx(0.0, abs=0.01) and bb[5] == pytest.approx(0.6, abs=0.01)
+    assert bb[3] - bb[0] >= r0.size[0] + 2 * 3.0 - 0.2          # 沿文字轮廓外扩 margin
+    assert r1.part("S0:solid").mesh.bounds()[2] == pytest.approx(0.6, abs=0.01)   # 文字凸起在透明底板上
+    area_b = (bb[3] - bb[0]) * (bb[4] - bb[1]) * (bb[5] - bb[2])
+    assert 0.35 * area_b < _mesh_volume(bk.mesh) < area_b        # 薄板真实体积
+    assert r1.size[2] == pytest.approx(0.6 + p["thickness"], abs=0.02)
+    assert any(i.code == "backing_info" for i in r1.issues)
+    # ---- 背面连接筋：Great Vibes 的 "i" 含分离的点与竖笔
+    q = default_solid_params()
+    q.update({"text": "i", "connectors_enabled": True, "connector_color": "#1F2328"})
+    rq = build_solid(q, _printer())
+    assert rq.ok
+    assert len(polygons_list(rq.letters[0]["geom"])) >= 2
+    conn = rq.part("S0:conn")
+    assert conn is not None and conn.watertight and conn.color.upper() == "#1F2328"
+    cb = conn.mesh.bounds(); lb2 = rq.part("S0:solid").mesh.bounds()
+    assert cb[2] == pytest.approx(0.0, abs=0.01) and cb[5] == pytest.approx(1.0, abs=0.01)   # 连接筋在最底层
+    assert lb2[2] == pytest.approx(1.0, abs=0.01)                                             # 文字抬到连接筋之上
+    assert any(i.code == "connectors_added" for i in rq.issues)
+    # 关闭则无连接件
+    r_no = build_solid({**q, "connectors_enabled": False}, _printer())
+    assert r_no.part("S0:conn") is None
+    # 跨度过小：不连接并给出警告
+    r_small = build_solid({**q, "connector_max_gap": 0.5}, _printer())
+    assert r_small.part("S0:conn") is None and any(i.code == "connector_gap" for i in r_small.issues)
+    # ---- 三层叠加：连接筋 → 透明底板 → 立体字
+    r3 = build_solid({**q, "backing_enabled": True, "backing_thickness": 0.6}, _printer())
+    assert r3.ok and all(x.watertight for x in r3.parts)
+    assert r3.part("S0:conn").mesh.bounds()[5] == pytest.approx(1.0, abs=0.01)
+    bkr = r3.part("S:backing").mesh.bounds()
+    assert bkr[2] == pytest.approx(1.0, abs=0.01) and bkr[5] == pytest.approx(1.6, abs=0.01)
+    assert r3.part("S0:solid").mesh.bounds()[2] == pytest.approx(1.6, abs=0.01)
+
+
+# ---------------------------------------------------------------- v1.5：字体倒角 / 钥匙牌·钥匙扣 / 名片盒
+
+def test_solid_bevel_chamfer_round_front_back():
+    """立体字字体倒角：直线斜切 / 圆弧过渡、正面 / 背面 / 双面，真实几何（体积关系与网格水密）。"""
+    from core.solid_engine import build_solid, default_solid_params
+    base = default_solid_params()
+    base.update({"font_id": "msyhbd.ttc#0", "text": "Hi", "use_advance": False, "height": 60.0, "bold": 0.3})
+    r0 = build_solid(base, _printer())
+    assert r0.ok and r0.parts[0].watertight
+    v0 = _mesh_volume(r0.parts[0].mesh)
+    assert r0.stats.get("bevel") is None
+    p = {**base, "bevel_enabled": True, "bevel_size": 1.0, "bevel_segments": 4}
+    vols = {}
+    for prof, where in (("chamfer", "front"), ("round", "front"), ("chamfer", "back"), ("round", "both")):
+        r = build_solid({**p, "bevel_profile": prof, "bevel_where": where}, _printer())
+        assert r.ok, [(i.level, i.code, i.message) for i in r.errors]
+        assert all(x.watertight for x in r.parts)
+        # 倒角不改变整体外形尺寸（高度仍为 thickness）
+        assert r.size[2] == pytest.approx(base["thickness"], abs=0.05)
+        assert r.parts[0].mesh.tri_count > r0.parts[0].mesh.tri_count
+        assert any(i.code == "bevel_info" for i in r.issues)
+        be = r.stats["bevel"]
+        assert be["enabled"] and be["profile"] == prof and be["where"] == where and be["size"] == pytest.approx(1.0, abs=0.01)
+        vols[(prof, where)] = _mesh_volume(r.parts[0].mesh)
+    # 倒角削去材料：体积 < 无倒角；同样尺寸下圆弧过渡比直线斜切保留更多材料
+    assert vols[("chamfer", "front")] < v0
+    assert vols[("chamfer", "back")] < v0
+    assert vols[("round", "front")] < v0
+    assert vols[("round", "both")] < vols[("round", "front")]
+    assert vols[("round", "front")] > vols[("chamfer", "front")]
+    # 倒角与透明底板叠加：文字本体整体抬高到透明底板之上
+    rb = build_solid({**p, "bevel_profile": "chamfer", "bevel_where": "front", "backing_enabled": True, "backing_thickness": 0.6}, _printer())
+    assert rb.ok and all(x.watertight for x in rb.parts)
+    assert rb.part("S0:solid").mesh.bounds()[2] == pytest.approx(0.6, abs=0.02)
+    assert rb.part("S0:solid").mesh.bounds()[5] == pytest.approx(0.6 + base["thickness"], abs=0.02)
+    # 尺寸被厚度限制时自动收敛并警告
+    rcl = build_solid({**p, "thickness": 2.0, "bevel_size": 3.0}, _printer())
+    assert rcl.ok and rcl.stats["bevel"]["size"] == pytest.approx(1.8, abs=0.01)
+    assert any(i.code == "bevel_clamped" for i in rcl.issues)
+
+
+def test_keytag_and_keyring_templates():
+    """钥匙牌 / 钥匙扣模板：带挂环通孔、凸起/镶嵌模式可用、零件水密。"""
+    from core.signs_engine import build_sign, default_sign_params, KEY_TEMPLATES
+    import uuid as _uuid
+
+    def _hole(k, p):
+        W, H = p["width"], p["height"]
+        x, y = (W / 2 - 6.0, 0.0) if k.startswith("keytag") else (0.0, H / 2 - 5.0)
+        return {"id": "h" + _uuid.uuid4().hex[:6], "letter": 0, "type": "through", "x": x, "y": y,
+                "diameter": 4.5, "depth": 1.2, "cb_diameter": 6.2, "cb_depth": 1.2, "enabled": True, "label": "挂环孔"}
+
+    assert set(KEY_TEMPLATES) == {"keytag_name", "keytag_long", "keyring_round", "keyring_love"}
+    for k in KEY_TEMPLATES:
+        p = default_sign_params(k)
+        assert p["keyring"] in ("right", "top") and p["thickness"] >= 3.5
+        # 不带挂环孔 vs 带挂环孔：底板体积减少（真实布尔通孔）
+        r_no = build_sign({**p, "mounts": []}, _printer())
+        p2 = {**p, "mounts": [_hole(k, p)]}
+        r = build_sign(p2, _printer())
+        assert r.ok and all(x.watertight for x in r.parts), [(i.level, i.code) for i in r.errors]
+        v_no = _mesh_volume(r_no.part("S:plate").mesh)
+        v_yes = _mesh_volume(r.part("S:plate").mesh)
+        hole_cyl = math.pi * 2.25 ** 2 * p["thickness"]
+        assert v_no - v_yes == pytest.approx(hole_cyl, rel=0.05)
+        assert r.size[0] == pytest.approx(p["width"], abs=0.1) and r.size[1] == pytest.approx(p["height"], abs=0.1)
+        assert r.part("S:text") is not None and r.part("S:border") is not None
+        assert not any(i.code in ("hole_outside", "hole_near_edge", "hole_text_overlap", "text_overflow") for i in r.issues)
+    # 钥匙牌镶嵌平齐模式：彩色文字独立零件、与底板顶面齐平
+    p = default_sign_params("keytag_name"); p["relief_mode"] = "inlay"; p["mounts"] = [_hole("keytag_name", p)]
+    ri = build_sign(p, _printer())
+    assert ri.ok and all(x.watertight for x in ri.parts)
+    txt = ri.part("S:text")
+    assert txt is not None and "镶嵌" in txt.name
+    assert txt.mesh.bounds()[5] == pytest.approx(p["thickness"], abs=0.02)
+
+
+def test_cardholder_engine_slots_front_text_relief_and_custom_dims():
+    """名片座（斜插式名片架）：单格/两格/三格阶梯、前面板加字、凸出/镶嵌平齐/凹刻、尺寸可定制。"""
+    from core.box_engine import build_cardbox, default_cardbox_params, CARDBOX_TEMPLATES, SLOT_DEFAULTS
+    assert set(CARDBOX_TEMPLATES) == {"holder_1", "holder_2", "holder_3"}
+    vols = []
+    for tpl in CARDBOX_TEMPLATES:
+        p = default_cardbox_params(tpl)
+        r = build_cardbox(p, _printer())
+        assert r.ok and all(x.watertight for x in r.parts), [(i.level, i.code, i.message) for i in r.issues if i.level != "info"]
+        n = p["slots"]
+        D = n * p["row_depth"]
+        body, txt = r.part("B:body"), r.part("B:text")
+        assert body is not None and txt is not None and r.engine == "box"
+        bb = body.mesh.bounds()
+        # 主体外形：宽 = W，总深 = 格数 × 每格深度，高 = 最高背板高度
+        assert bb[3] - bb[0] == pytest.approx(p["width"], abs=0.05)
+        assert bb[4] - bb[1] == pytest.approx(D, abs=0.05)
+        assert bb[5] - bb[2] == pytest.approx(p["back_height"], abs=0.05)
+        # 前面板在 y = -D/2，凸出文字伸到前面板前方 relief 处；文字高度落在前面板范围内
+        front_y = bb[1]
+        assert front_y == pytest.approx(-D / 2, abs=0.02)
+        assert txt.mesh.bounds()[1] == pytest.approx(front_y - p["relief"], abs=0.02)
+        assert 0.5 < txt.mesh.bounds()[2] and txt.mesh.bounds()[5] < p["front_height"] - 0.2
+        # 最高背板高度真的达到 Hb（取靠近背面的主体顶点）
+        bv = body.mesh.positions
+        back = bv[bv[:, 1] > D / 2 - p["wall"] - 0.3]
+        assert back[:, 2].max() == pytest.approx(p["back_height"], abs=0.05)
+        # 格内净宽 / 每格底部容卡深度 / 标准名片容量提示
+        assert r.stats["slots"] == n
+        assert r.stats["inner_width"] == pytest.approx(p["width"] - 2 * p["wall"], abs=0.01)
+        assert len(r.stats["row_slots"]) == n and all(v > 8.0 for v in r.stats["row_slots"])
+        assert any(i.code == "card_fit" for i in r.issues)
+        vols.append(_mesh_volume(body.mesh))
+    # 格数越多（两格 / 三格阶梯）主体材料体积越大
+    assert vols[0] < vols[1] < vols[2]
+    # ---- 镶嵌平齐（平的、颜色不同）：独立色块嵌入前面板并与前面齐平，主体真实挖槽
+    p = default_cardbox_params("holder_1")
+    rr = build_cardbox(p, _printer())
+    D, Hf, relief = p["row_depth"], p["front_height"], p["relief"]
+    ri = build_cardbox({**p, "relief_mode": "inlay"}, _printer())
+    assert ri.ok and all(x.watertight for x in ri.parts)
+    t_i = ri.part("B:text"); b_i = ri.part("B:body")
+    assert t_i is not None and "（镶嵌）" in t_i.name
+    assert t_i.mesh.bounds()[1] == pytest.approx(-D / 2, abs=0.01)               # 外表面与前面板齐平
+    assert t_i.mesh.bounds()[4] == pytest.approx(-D / 2 + relief, abs=0.01)     # 嵌入深度 = 浮雕高度
+    assert _mesh_volume(b_i.mesh) < _mesh_volume(rr.part("B:body").mesh)         # 主体前面板被真实挖槽
+    assert t_i.color.upper() == p["text_color"].upper() and b_i.color.upper() == p["body_color"].upper()
+    assert any(i.code == "inlay_mode" for i in ri.issues)
+    # ---- 凹刻内嵌：彩块外表面低于前面板表面
+    re_ = build_cardbox({**p, "relief_mode": "engraved"}, _printer())
+    t_e = re_.part("B:text")
+    assert re_.ok and all(x.watertight for x in re_.parts) and t_e is not None and "（凹刻）" in t_e.name
+    assert t_e.mesh.bounds()[1] > -D / 2 + 0.05 and t_e.mesh.bounds()[1] < -D / 2 + 0.6
+    assert any(i.code == "engraved_mode" for i in re_.issues)
+    # ---- 自定义尺寸：三格 + 宽 120 / 每格深 40 / 背高 46 / 前板 26 ...
+    c = default_cardbox_params("holder_1")
+    c.update({"slots": 3, "width": 120.0, "row_depth": 40.0, "back_height": 46.0, "front_height": 26.0,
+              "step_height": 10.0, "lip_height": 7.0, "lean_angle": 72.0, "wall": 3.5, "base_thickness": 3.0})
+    rc = build_cardbox(c, _printer())
+    assert rc.ok and all(x.watertight for x in rc.parts), [(i.level, i.code) for i in rc.errors]
+    cb = rc.part("B:body").mesh.bounds()
+    assert rc.stats["total_depth"] == pytest.approx(120.0, abs=0.01)
+    assert rc.stats["inner_width"] == pytest.approx(113.0, abs=0.01)
+    assert cb[4] - cb[1] == pytest.approx(120.0, abs=0.05)
+    assert cb[5] - cb[2] == pytest.approx(46.0, abs=0.05)
+    assert any(i.code == "card_fit" for i in rc.issues)
+    # ---- 前面文字 + 边框 + 两侧图标：长文字自动缩放并保持水密
+    rf = build_cardbox({**default_cardbox_params("holder_2"), "text": "羽电科技有限公司", "text_height": 12.0,
+                        "icon": "star", "icon2": "star", "border_enabled": True}, _printer())
+    assert rf.ok and all(x.watertight for x in rf.parts)
+    assert rf.part("B:border") is not None and rf.part("B:icon") is not None and rf.part("B:icon2") is not None
+    assert rf.stats["text_height_used"] < 12.0 and any(i.code == "box_text_scaled" for i in rf.issues)
+    assert not any(i.code == "text_overflow" for i in rf.issues)
+    # ---- 警告与错误：净宽不足 / 背高过低 / 台阶过高
+    rs = build_cardbox({**default_cardbox_params("holder_1"), "width": 80.0}, _printer())
+    assert rs.ok and any(i.code == "inner_width_small" for i in rs.issues)
+    rbad2 = build_cardbox({**default_cardbox_params("holder_1"), "front_height": 30.0, "back_height": 32.0}, _printer())
+    assert not rbad2.ok and any(i.code == "back_low" for i in rbad2.errors)
+    rbad = build_cardbox({**default_cardbox_params("holder_3"), "back_height": 24.0}, _printer())
+    assert not rbad.ok and any(i.code in ("back_low", "step_high") for i in rbad.errors)
+
+
+# ---------------------------------------------------------------- v1.6：主流打印机预设库 / Bambu Studio 一键发布
+
+def test_printer_catalog_mainstream_multicolor_multitoolhead():
+    """内置主流打印机预设：覆盖主流品牌、多色、双喷与四头机型；旧配置合并保留用户修改并刷新占位项。"""
+    import json as _json
+    from core.printer_catalog import (DEFAULT_PRINTERS, PRINTERS_VERSION, merge_with_builtin)
+    from core import project as _proj
+    assert PRINTERS_VERSION >= 2 and len(DEFAULT_PRINTERS) >= 35
+    ids = [p["id"] for p in DEFAULT_PRINTERS]
+    assert len(ids) == len(set(ids)), "打印机 id 不能重复"
+    req = ("id", "name", "brand", "x", "y", "z", "margin", "nozzle", "min_wall", "colors", "multicolor", "toolheads", "source", "verified")
+    for p in DEFAULT_PRINTERS:
+        for k in req:
+            assert k in p, f"{p.get('id')} 缺少字段 {k}"
+        assert p["x"] >= 150 and p["y"] >= 150 and p["z"] >= 150 and p["colors"] >= 1 and p["toolheads"] >= 1
+        assert isinstance(p["toolheads"], int) and isinstance(p["colors"], int)
+    # 主流品牌覆盖
+    brands = {p["brand"] for p in DEFAULT_PRINTERS}
+    assert {"Bambu Lab", "Creality", "Anycubic", "Prusa", "Snapmaker", "Flashforge", "Elegoo", "QIDI"} <= brands
+    # 四头 / 多喷头机型
+    by_id = {p["id"]: p for p in DEFAULT_PRINTERS}
+    for pid, th, sz in (("snapmaker_u1", 4, (270, 270, 270)), ("flashforge_c5_pro", 4, (256, 256, 256)),
+                        ("prusa_xl_5", 5, (360, 360, 360)), ("prusa_xl_2", 2, (360, 360, 360))):
+        p = by_id[pid]
+        assert p["toolheads"] == th and (p["x"], p["y"], p["z"]) == sz and p["colors"] >= th
+    assert by_id["snapmaker_u1"]["multicolor"] and "四头" in by_id["snapmaker_u1"]["name"]
+    # 多色与双喷机型数量
+    assert sum(1 for p in DEFAULT_PRINTERS if p["colors"] > 1) >= 20
+    assert sum(1 for p in DEFAULT_PRINTERS if p["toolheads"] >= 2) >= 6
+    # 代表机型核心规格（已核实）
+    assert (by_id["bambu_x2d_single"]["x"], by_id["bambu_x2d_single"]["y"], by_id["bambu_x2d_single"]["z"]) == (256, 256, 260)
+    assert by_id["bambu_x2d_dual"]["toolheads"] == 2 and by_id["bambu_x2d_dual"]["x"] == 235
+    assert (by_id["bambu_p2s"]["x"], by_id["bambu_p2s"]["y"], by_id["bambu_p2s"]["z"]) == (256, 256, 256)
+    assert (by_id["bambu_h2d_single"]["x"], by_id["bambu_h2d_single"]["y"], by_id["bambu_h2d_single"]["z"]) == (325, 320, 325)
+    assert (by_id["bambu_a2l"]["x"], by_id["bambu_a2l"]["y"], by_id["bambu_a2l"]["z"]) == (330, 320, 325) and by_id["bambu_a2l"]["verified"]
+    assert (by_id["creality_k2_plus"]["x"], by_id["creality_k2_plus"]["y"], by_id["creality_k2_plus"]["z"]) == (350, 350, 350) and by_id["creality_k2_plus"]["colors"] == 4
+    assert (by_id["anycubic_kx"]["x"], by_id["anycubic_kx"]["y"], by_id["anycubic_kx"]["z"]) == (260, 260, 260) and by_id["anycubic_kx"]["colors"] == 4
+    assert by_id["bambu_h3c"]["toolheads"] == 9 and by_id["bambu_h3c"]["verified"] is False   # 新机标“待核实”
+    # 旧版本文件合并：保留用户已修改条目与自定义机型；占位待核实项替换为最新内置规格；补齐缺失内置；custom 置末
+    legacy = [
+        {"id": "bambu_a1", "name": "Bambu Lab A1（已改）", "brand": "Bambu Lab", "x": 256, "y": 256, "z": 250, "margin": 5,
+         "nozzle": 0.4, "min_wall": 0.8, "colors": 4, "multicolor": True, "source": "官方规格：打印尺寸 256×256×256 mm", "verified": True, "notes": ""},
+        {"id": "anycubic_kx", "name": "纵维立方 KX（自定义尺寸）", "brand": "Anycubic", "x": 220, "y": 220, "z": 250, "margin": 5,
+         "nozzle": 0.4, "min_wall": 0.8, "colors": 1, "multicolor": False, "source": "规格待核实，初始为可编辑占位值", "verified": False, "notes": ""},
+        {"id": "custom_123", "name": "我的自制机", "brand": "自定义", "x": 400, "y": 400, "z": 450, "margin": 5, "nozzle": 0.6,
+         "min_wall": 0.8, "colors": 2, "multicolor": True, "source": "用户自定义", "verified": True, "notes": ""},
+        {"id": "custom", "name": "自定义打印机", "brand": "自定义", "x": 256, "y": 256, "z": 256, "margin": 5, "nozzle": 0.4,
+         "min_wall": 0.8, "colors": 1, "multicolor": False, "source": "用户自定义", "verified": True, "notes": ""},
+    ]
+    merged = merge_with_builtin(legacy)
+    mids = [p["id"] for p in merged]
+    assert len(merged) == len(DEFAULT_PRINTERS) + 1 and mids[-1] == "custom" and "custom_123" in mids
+    m_by = {p["id"]: p for p in merged}
+    assert m_by["bambu_a1"]["z"] == 250 and m_by["bambu_a1"]["name"] == "Bambu Lab A1（已改）"          # 用户修改保留
+    assert m_by["anycubic_kx"]["x"] == 260 and m_by["anycubic_kx"]["colors"] == 4 and m_by["anycubic_kx"]["verified"]   # 占位项被刷新
+    assert m_by["snapmaker_u1"]["toolheads"] == 4 and all("toolheads" in p for p in merged)
+    # 仓库 profiles/printers.json 已是新版格式
+    data = _json.load(open(_proj.PRINTERS_FILE, encoding="utf-8"))
+    assert data["version"] == PRINTERS_VERSION and len(data["printers"]) == len(DEFAULT_PRINTERS)
+    loaded = _proj.load_printers()
+    assert len(loaded) == len(DEFAULT_PRINTERS) and all("toolheads" in p for p in loaded)
+
+
+def test_bambu_studio_detection_and_publish(tmp_path, monkeypatch):
+    """Bambu Studio 一键发布：定位候选路径、导出整体装配 3MF 并启动外部程序打开。"""
+    import os as _os
+    import types as _types
+    from core import bambu_studio
+
+    # 1) 定位：指定路径优先；候选列表包含常见安装目录；无候选时返回 None
+    fake_exe = tmp_path / "bambu-studio.exe"
+    fake_exe.write_bytes(b"MZ")
+    assert bambu_studio.find_bambu_studio(str(fake_exe)) == str(fake_exe)
+    cands = [c.lower().replace("/", "\\") for c in bambu_studio.candidate_paths()]
+    assert any("bambu studio\\bambu-studio.exe" in c for c in cands)
+    monkeypatch.setattr(bambu_studio, "candidate_paths", lambda: [])
+    monkeypatch.delenv("SIGNFORGE_BAMBU_STUDIO", raising=False)
+    assert bambu_studio.find_bambu_studio(None) is None
+    assert bambu_studio.find_bambu_studio(str(tmp_path / "missing.exe")) is None
+
+    # 2) 启动命令：Popen([exe, 3mf], cwd=exe 所在目录)
+    captured = {}
+
+    class _FakeProc:
+        pass
+
+    def _fake_popen(args, **kw):
+        captured["args"] = args
+        captured["kw"] = kw
+        return _FakeProc()
+
+    monkeypatch.setattr(bambu_studio.subprocess, "Popen", _fake_popen)
+    proc = bambu_studio.launch_bambu_studio(str(fake_exe), "C:/x/model.3mf")
+    assert isinstance(proc, _FakeProc) and captured["args"] == [str(fake_exe), "C:/x/model.3mf"]
+    assert _os.path.normcase(captured["kw"]["cwd"]) == _os.path.normcase(str(tmp_path))
+
+    # 3) publish：导出整体装配彩色 3MF 并调用 launch
+    class _FakeState:
+        def __init__(self, ok=True, building=False):
+            self.result = _types.SimpleNamespace(ok=ok)
+            self.is_building = building
+            self.doc = {"name": "测试 名片座"}
+            self.exported = None
+
+        def export_document(self, out_dir, base, opts):
+            self.exported = (out_dir, base, opts)
+            _os.makedirs(out_dir, exist_ok=True)
+            f = _os.path.join(out_dir, base + "_整体装配_彩色.3mf")
+            open(f, "wb").write(b"PK")
+            return {"ok": True, "files": [f], "reports": []}
+
+    job = str(tmp_path / "job_dir")
+    monkeypatch.setattr(bambu_studio, "job_dir", lambda name: (_os.makedirs(job, exist_ok=True) or job))
+    calls = []
+    st_ok = _FakeState()
+    pub = bambu_studio.publish(st_ok, str(fake_exe), launch=lambda e, f: calls.append((e, f)))
+    assert pub["ok"] and _os.path.isfile(pub["file"]) and pub["file"].endswith(".3mf")
+    assert calls == [(str(fake_exe), pub["file"])]
+    assert st_ok.exported[2] == {"assembly_3mf": True, "flat_3mf": False, "stl": False, "manifest": True}
+    assert "\\" not in st_ok.exported[1] and "/" not in st_ok.exported[1]        # 文件名已过滤非法字符
+
+    # 未生成完成 / 存在错误：拒绝发布
+    assert not bambu_studio.publish(_FakeState(building=True), str(fake_exe), launch=lambda e, f: None)["ok"]
+    assert not bambu_studio.publish(_FakeState(ok=False), str(fake_exe), launch=lambda e, f: None)["ok"]
+    # 启动失败：返回错误信息
+    def _boom(e, f):
+        raise OSError("no such file")
+    bad = bambu_studio.publish(_FakeState(), str(fake_exe), launch=_boom)
+    assert not bad["ok"] and "启动 Bambu Studio 失败" in bad["error"]

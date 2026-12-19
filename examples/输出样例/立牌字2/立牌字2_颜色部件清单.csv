@@ -1,0 +1,10 @@
+﻿零件ID,名称,类别,所属字,颜色HEX,可打印,参考实体,三角面数,水密
+L0:base,底壳 · 羽,base,0,#2C8EC4,是,否,3634,是
+L0:face,透光面板 · 羽,face,0,#D7F3FF,是,否,1960,是
+L0:led_seat,LED灯条卡扣 · 羽（6 根灯条）,led_seat,0,#E9EEF4,是,否,384,是
+L0:led_ref,LED灯条 · 羽（参考，6 根）,led_ref,0,#FFD166,否,是,72,是
+L1:base,底壳 · 电,base,1,#2C8EC4,是,否,4110,是
+L1:face,透光面板 · 电,face,1,#D7F3FF,是,否,3008,是
+L1:led_seat,LED灯条卡扣 · 电（2 根灯条）,led_seat,1,#E9EEF4,是,否,128,是
+L1:led_ref,LED灯条 · 电（参考，2 根）,led_ref,1,#FFD166,否,是,24,是
+G:stand,空心立牌底座,base,,#2B3440,是,否,1060,是

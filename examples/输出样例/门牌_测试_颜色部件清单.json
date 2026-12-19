@@ -1,0 +1,128 @@
+{
+  "format": "SignForge 3D manifest",
+  "project": "门牌",
+  "kind": "sign",
+  "exported": "2026-12-20 01:59:45",
+  "unit": "millimeter",
+  "size_mm": [
+    240.0,
+    100.0,
+    4.2
+  ],
+  "parameters": {
+    "kind": "sign",
+    "name": "门牌",
+    "template": "doorplate",
+    "shape": "rounded_rect",
+    "width": 240,
+    "height": 100,
+    "thickness": 3.0,
+    "corner_radius": 12,
+    "border_enabled": true,
+    "border_width": 3,
+    "border_height": 1.0,
+    "border_inset": 7,
+    "text": "总经理办公室",
+    "font_id": "msyh.ttc#0",
+    "font_path": "",
+    "font_index": 0,
+    "text_height": 26,
+    "relief": 1.2,
+    "line_spacing": 1.3,
+    "letter_spacing": 2.0,
+    "icon": "none",
+    "icon_size": 36,
+    "icon2": "none",
+    "border2_enabled": false,
+    "border2_width": 1.6,
+    "border2_inset": 2.0,
+    "plate_mode": false,
+    "relief_mode": "raised",
+    "stand": {
+      "enabled": false,
+      "style": "rounded",
+      "width": 0.0,
+      "depth": 0.0,
+      "height": 18.0,
+      "radius": 8.0,
+      "step_height": 6.0,
+      "step_inset": 5.0,
+      "color": "#2B3440",
+      "wall": 2.4,
+      "top_thickness": 2.4,
+      "wire_hole_d": 5.0,
+      "wire_hole_enabled": true
+    },
+    "plate_color": "#22324A",
+    "border_color": "#C9A86A",
+    "text_color": "#F2E6C9",
+    "icon_color": "#C9A86A",
+    "structure": "emboss",
+    "mounts": [
+      {
+        "id": "hb80184",
+        "letter": 0,
+        "type": "through",
+        "x": 91.61,
+        "y": -70.55,
+        "diameter": 4.2,
+        "depth": 6.0,
+        "cb_diameter": 2.2,
+        "cb_depth": 1.2,
+        "enabled": true
+      }
+    ],
+    "printer_id": "bambu_a1",
+    "export_layout": "assembly",
+    "curve_tol": 0.03,
+    "explode": 0.0
+  },
+  "parts": [
+    {
+      "id": "S:plate",
+      "name": "标牌底板",
+      "kind": "base",
+      "letter": 0,
+      "color": "#22324A",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 140,
+      "watertight": true
+    },
+    {
+      "id": "S:border",
+      "name": "凸起边框",
+      "kind": "base",
+      "letter": 0,
+      "color": "#C9A86A",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 288,
+      "watertight": true
+    },
+    {
+      "id": "S:text",
+      "name": "凸起文字",
+      "kind": "base",
+      "letter": 0,
+      "color": "#F2E6C9",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 1992,
+      "watertight": true
+    }
+  ],
+  "issues": [
+    {
+      "level": "warning",
+      "code": "hole_outside",
+      "message": "普通圆形通孔 #1 超出标牌轮廓范围。",
+      "letter": null,
+      "part_id": null,
+      "hint": "将孔位移至底板内部。"
+    }
+  ]
+}

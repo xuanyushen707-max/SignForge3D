@@ -1,0 +1,107 @@
+{
+  "format": "SignForge 3D manifest",
+  "project": "未命名立体字",
+  "kind": "solid",
+  "exported": "2026-12-20 02:24:00",
+  "unit": "millimeter",
+  "size_mm": [
+    156.25,
+    57.25,
+    14.6
+  ],
+  "parameters": {
+    "kind": "solid",
+    "name": "未命名立体字",
+    "text": "零点六",
+    "font_id": "msyhbd.ttc#0",
+    "font_path": "",
+    "font_index": 0,
+    "height": 50.0,
+    "letter_spacing": 0.0,
+    "line_spacing": 1.25,
+    "align": "center",
+    "scale": 1.0,
+    "use_advance": false,
+    "thickness": 14.0,
+    "bold": 0.3,
+    "bridge": false,
+    "bridge_distance": 2.0,
+    "combine": false,
+    "color": "#2F7BFF",
+    "backing_enabled": true,
+    "backing_thickness": 0.6,
+    "backing_margin": 3.0,
+    "backing_color": "#D7F3FF",
+    "translucent_preview": true,
+    "connectors_enabled": false,
+    "connector_thickness": 1.0,
+    "connector_width": 2.4,
+    "connector_max_gap": 10.0,
+    "connector_color": "#1F2328",
+    "part_colors": {},
+    "printer_id": "bambu_a1",
+    "export_layout": "assembly",
+    "curve_tol": 0.03,
+    "explode": 0.0
+  },
+  "parts": [
+    {
+      "id": "S:backing",
+      "name": "透明底板",
+      "kind": "base",
+      "letter": null,
+      "color": "#D7F3FF",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": true,
+      "triangles": 3576,
+      "watertight": true
+    },
+    {
+      "id": "S0:solid",
+      "name": "立体字 · 零",
+      "kind": "base",
+      "letter": 0,
+      "color": "#2F7BFF",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 1956,
+      "watertight": true
+    },
+    {
+      "id": "S1:solid",
+      "name": "立体字 · 点",
+      "kind": "base",
+      "letter": 1,
+      "color": "#2F7BFF",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 1216,
+      "watertight": true
+    },
+    {
+      "id": "S2:solid",
+      "name": "立体字 · 六",
+      "kind": "base",
+      "letter": 2,
+      "color": "#2F7BFF",
+      "printable": true,
+      "reference_only": false,
+      "translucent_preview": false,
+      "triangles": 860,
+      "watertight": true
+    }
+  ],
+  "issues": [
+    {
+      "level": "info",
+      "code": "backing_info",
+      "message": "已添加透明底板：厚 0.6 mm、轮廓外扩 3.0 mm（独立零件，3MF 中可分配透明/浅色耗材；屏幕半透明仅为预览）。",
+      "letter": null,
+      "part_id": null,
+      "hint": ""
+    }
+  ]
+}
