@@ -764,6 +764,80 @@ except Exception:
 check("测试用假路径与发布目录已清理（不影响真实配置）", st.settings.get("bambu_studio_path", "") == _old_bs)
 
 
+# ================================================================ v1.7：真实连续倒角 / DXF 图纸导入导出 / 自动居中
+print("---- v1.7 新功能验证 ----")
+from PySide6.QtWidgets import QLabel as _QLabel
+# 1) 真实连续倒角：直线斜切 = 单段连续斜面；圆弧过渡 = 连续曲面（无逐层阶梯）
+st.new_document("solid"); wait_build(20000)
+st.set_param("font_id", "msyhbd.ttc#0"); st.set_param("text", "Hi"); st.set_param("height", 80.0); st.set_param("bold", 0.3); st.set_param("thickness", 14.0)
+res = wait_build(20000)
+st.set_param("bevel_enabled", True); st.set_param("bevel_profile", "chamfer"); st.set_param("bevel_segments", 4); st.set_param("bevel_size", 1.2); st.set_param("bevel_where", "front")
+res = wait_build(20000)
+_zm = sorted(set(round(float(v), 2) for v in res.parts[0].mesh.positions[:, 2]))
+check("直线斜切为连续单段斜面（仅 3 层 z，无逐层阶梯）", res.ok and all(p.watertight for p in res.parts) and _zm == [0.0, 12.8, 14.0], str(_zm))
+st.set_param("bevel_profile", "round"); st.set_param("bevel_segments", 6); res = wait_build(20000)
+_zmr = sorted(set(round(float(v), 2) for v in res.parts[0].mesh.positions[:, 2]))
+_mid = [z for z in _zmr if 12.8 < z < 14.0]
+check("圆弧过渡为连续曲面（倒角区 5 个中间 z 层，非阶梯）", res.ok and all(p.watertight for p in res.parts) and len(_mid) == 5, str(_zmr))
+st.set_param("bevel_where", "back"); res = wait_build(20000)
+_zb = sorted(set(round(float(v), 2) for v in res.parts[0].mesh.positions[:, 2]))
+check("背面倒角同样为真实连续曲面", res.ok and all(p.watertight for p in res.parts) and 1.2 in _zb and 0.0 in _zb and 14.0 in _zb, str(_zb))
+st.set_param("bevel_where", "front"); res = wait_build(20000)
+check("倒角面板提示更新为真实连续倒角", any("真实连续倒角" in lb.text() for lb in win.page_solid.panel.cards["bevel"].findChildren(_QLabel)))
+rep_bv17 = st.export_document(os.path.join(out_dir, "倒角立体字_连续"), "倒角立体字_连续", {"assembly_3mf": True, "flat_3mf": False, "stl": False, "manifest": True, "dxf": True})
+check("连续倒角立体字导出含 3MF 与轮廓 DXF 且通过校验",
+      rep_bv17.get("ok") and any(f.lower().endswith(".dxf") for f in rep_bv17.get("files", [])), str([os.path.basename(f) for f in rep_bv17.get("files", [])]))
+
+# 2) 发光字：导出面板 / 底板 DXF 图纸 + 图纸导入自动生成
+st.new_document("letters"); res = wait_build(20000)
+_dxf_dir = os.path.join(out_dir, "dxf_test"); os.makedirs(_dxf_dir, exist_ok=True)
+rep_dxf = st.export_document(_dxf_dir, "羽电_图纸", {"assembly_3mf": False, "flat_3mf": False, "stl": False, "manifest": False, "dxf": True})
+_dxfs = [f for f in rep_dxf.get("files", []) if f.lower().endswith(".dxf")]
+check("发光字导出面板/底板 DXF 图纸（3 个文件）",
+      any("透光面板轮廓.dxf" in f for f in _dxfs) and any("底壳底板轮廓.dxf" in f for f in _dxfs) and any("面板与底板轮廓.dxf" in f for f in _dxfs)
+      and all(os.path.getsize(f) > 500 for f in _dxfs), str([os.path.basename(f) for f in _dxfs]))
+import ezdxf as _ezdxf
+_bdoc = _ezdxf.readfile(next(f for f in _dxfs if "底壳底板轮廓" in f))
+_blayers = {e.dxf.layer for e in _bdoc.modelspace()}
+check("底板 DXF 分层完整（BASE_OUTER / BASE_CAVITY）", {"BASE_OUTER", "BASE_CAVITY"} <= _blayers, str(sorted(_blayers)))
+from core.dxf_import import load_dxf_geometry as _lgeo
+_panel_dxf = next(f for f in _dxfs if "透光面板轮廓" in f)
+_g, _inf = _lgeo(_panel_dxf)
+check("导出的面板 DXF 可被重新解析（闭合轮廓）", not _g.is_empty and _inf["parts"] >= 1 and _inf["w"] > 150, str(_inf))
+# 2a) 立体字：图纸导入自动生成
+st.new_document("solid"); wait_build(20000)
+_ok_imp = st.import_outline_file(_panel_dxf); res = wait_build(30000)
+check("立体字：图纸导入自动生成（DXF → 立体字，水密）",
+      _ok_imp and res.ok and bool(st.params.get("import_outline")) and len(res.parts) >= 1 and all(p.watertight for p in res.parts) and any(i.code == "outline_import" for i in res.issues),
+      str([(i.level, i.code) for i in (res.issues if res else []) if i.level != "info"][:3]))
+check("图纸导入后在面板显示当前图纸名称", st.params.get("import_outline_name") == os.path.basename(_panel_dxf) and os.path.basename(_panel_dxf) in win.page_solid.panel.lbl_outline.text(), win.page_solid.panel.lbl_outline.text()[:60])
+st.set_param("import_outline_scale", 1.5, "图纸缩放"); res = wait_build(30000)
+check("图纸缩放参数生效", res.ok and all(p.watertight for p in res.parts))
+st.clear_outline_file(); res = wait_build(20000)
+check("立体字清除图纸恢复按文字生成", (not st.params.get("import_outline")) and res.ok and len(res.letters) == 5, f"letters={len(res.letters) if res else None}")
+# 2b) 发光字：图纸导入自动生成
+st.new_document("letters"); wait_build(20000)
+_ok_imp2 = st.import_outline_file(_panel_dxf); res = wait_build(30000)
+check("发光字：图纸导入自动生成（DXF → 底壳+面板+LED）",
+      _ok_imp2 and res.ok and len(res.letters) == 1 and res.part("L0:base") is not None and res.part("L0:face") is not None and all(p.watertight for p in res.parts),
+      str([(i.level, i.code) for i in (res.issues if res else []) if i.level != "info"][:3]))
+st.clear_outline_file(); res = wait_build(20000)
+check("发光字清除图纸恢复文字生成", res.ok and len(res.letters) == 2)
+# 2c) 导出对话框 DXF 选项
+dlg_dxf = ExportDialog(st, win)
+check("导出对话框包含 DXF 图纸选项（默认勾选）", hasattr(dlg_dxf, "tg_dxf") and dlg_dxf.tg_dxf.isChecked() and dlg_dxf.options().get("dxf") is True)
+dlg_dxf.close()
+
+# 3) 自动居中 / 视图适配：文字变长后自动重新居中适配，不再偏左 / 被裁切
+st.new_document("letters"); res = wait_build(20000)
+_vp17 = win.page_modeling.viewport
+_d0 = float(_vp17._dist)
+st.set_param("text", "两分钟给我", "修改文字"); res = wait_build(20000)
+_d1 = float(_vp17._dist)
+check("文字变长后视图自动重新居中适配（模型保持居中）", res.ok and _d1 > _d0 * 1.15 and abs(float(_vp17._target[0])) < 1.0, f"dist {_d0:.0f}->{_d1:.0f} target_x={float(_vp17._target[0]):.1f}")
+st.set_param("text", "羽电", "恢复文字"); res = wait_build(20000)
+
+
 print(f"\n==== RESULT: {ok_count} passed, {len(fail)} failed ====")
 if fail:
     print("FAILED:", fail)

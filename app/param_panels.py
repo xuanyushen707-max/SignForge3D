@@ -264,6 +264,19 @@ class LetterParamsPanel(_BasePanel):
         seg.changed.connect(lambda k: (not self._syncing) and st.set_param("align", k, "修改对齐方式", debounce=30))
         self._controls["align"] = seg
         card.add_widget(seg)
+        # ---- 图纸导入自动生成（DXF）
+        row_o = QWidget(card); ol = QHBoxLayout(row_o); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(6)
+        self.btn_outline = FluentButton("导入 DXF 图纸自动生成…", "secondary", "import", row_o, height=30)
+        self.btn_outline.setToolTip("导入 DXF 图纸（CorelDRAW / Illustrator / AutoCAD 等导出的闭合轮廓），自动生成底壳、透光面板、LED 灯条与卡扣等完整模型")
+        self.btn_outline.clicked.connect(self._on_import_outline)
+        ol.addWidget(self.btn_outline, 1)
+        self.btn_outline_clear = IconButton("trash", "清除导入图纸（恢复按文字生成）", 30, 15, parent=row_o)
+        self.btn_outline_clear.clicked.connect(self._on_clear_outline)
+        ol.addWidget(self.btn_outline_clear)
+        card.add_widget(row_o)
+        self.lbl_outline = QLabel("", card); self.lbl_outline.setWordWrap(True); self.lbl_outline.setFont(th.font(11))
+        card.add_widget(self.lbl_outline)
+        self.bind_slider(card, "import_outline_scale", "图纸缩放", 0.1, 5.0, 0.05, 2, "×", "仅在导入 DXF 图纸时生效：1.00× = 1 DXF 单位按 1 mm")
 
         # ---------- 2. 底壳结构 ----------
         card = self.add_card("base", *CARD_TITLES["base"])
@@ -550,6 +563,43 @@ class LetterParamsPanel(_BasePanel):
             self._sync_dynamic()
         if path == "printer_id":
             self._refresh_print_info()
+        if path in ("import_outline", "import_outline_name"):
+            self._sync_outline()
+
+    def _on_import_outline(self):
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, "选择 DXF 图纸（自动生成发光字）", "", "DXF 图纸 (*.dxf)")
+        if not path:
+            return
+        try:
+            from core.dxf_import import load_outline_parts
+            parts = load_outline_parts(path)
+            if not parts:
+                raise ValueError("未找到闭合轮廓")
+        except Exception as exc:
+            show_toast(self.window(), f"DXF 图纸读取失败：{exc}", "error", 4200)
+            return
+        if self.state.import_outline_file(path):
+            show_toast(self.window(), f"已导入图纸：{os.path.basename(path)}（{len(parts)} 个图形部件），正在自动生成…", "success", 3200)
+
+    def _on_clear_outline(self):
+        self.state.clear_outline_file()
+        self._sync_outline()
+
+    def _sync_outline(self):
+        if self.state.kind != "letters" or not hasattr(self, "lbl_outline"):
+            return
+        t = th.theme()
+        name = self.state.params.get("import_outline_name") or ""
+        on = bool(self.state.params.get("import_outline"))
+        if on:
+            self.lbl_outline.setText(f"当前使用导入图纸：{name}（底壳 / 透光面板 / LED 等按图纸轮廓自动生成；文字输入暂不生效，可点右侧清除恢复）")
+            self.lbl_outline.setStyleSheet(f"color: {t.accent}; background: transparent;")
+        else:
+            self.lbl_outline.setText("图纸导入（可选）：导入 DXF 闭合轮廓可自动生成任意 Logo / 异形发光字；未导入时按上方文字生成。")
+            self.lbl_outline.setStyleSheet(f"color: {t.text_mute}; background: transparent;")
+        if hasattr(self, "btn_outline_clear"):
+            self.btn_outline_clear.setVisible(on)
 
     def _set_editor(self, key: str, val: float):
         if self._syncing:
@@ -740,6 +790,7 @@ class LetterParamsPanel(_BasePanel):
     def _sync_dynamic(self):
         if self.state.kind != "letters":
             return
+        self._sync_outline()
         t = th.theme()
         st = self.state
         p = st.params

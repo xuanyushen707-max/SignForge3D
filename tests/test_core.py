@@ -1070,3 +1070,121 @@ def test_bambu_studio_detection_and_publish(tmp_path, monkeypatch):
         raise OSError("no such file")
     bad = bambu_studio.publish(_FakeState(), str(fake_exe), launch=_boom)
     assert not bad["ok"] and "启动 Bambu Studio 失败" in bad["error"]
+
+
+# ---------------------------------------------------------------- v1.7：真实连续倒角 / DXF 图纸导入导出
+
+def test_true_continuous_bevel_geometry():
+    """倒角为真实连续斜面 / 圆弧曲面（非阶梯切片）：解析体积、顶面内缩、过渡 z 层数与水密性。"""
+    from shapely.geometry import box as _box
+    from core.solid_engine import _extrude_beveled, build_solid, default_solid_params
+    from core.mesh import check_watertight_any, mesh_signed_volume
+    g = _box(0, 0, 40, 20)
+    plain = _extrude_beveled(g, 0, 10, 0, 1, "chamfer", "front")
+    ch = _extrude_beveled(g, 0, 10, 2.0, 1, "chamfer", "front")
+    ch5 = _extrude_beveled(g, 0, 10, 2.0, 5, "chamfer", "front")
+    rd = _extrude_beveled(g, 0, 10, 2.0, 6, "round", "front")
+    bd = _extrude_beveled(g, 0, 10, 2.0, 1, "chamfer", "both")
+    for m in (plain, ch, ch5, rd, bd):
+        assert check_watertight_any(m)["watertight"]
+    v_exact = 6400.0 + (1600.0 - 240.0 + 32.0 / 3.0)     # 直段 + ∫(40-2s)(20-2s)ds
+    assert mesh_signed_volume(ch) == pytest.approx(v_exact, abs=0.3)          # 真实 45° 斜切
+    assert mesh_signed_volume(ch5) == pytest.approx(v_exact, abs=0.3)         # 斜切与分段数无关（连续斜面）
+    # 斜切：仅 3 层 z（底、倒角起点、顶面），无中间阶梯；顶面精确内缩 b
+    zc = sorted(set(round(float(v), 3) for v in ch.positions[:, 2]))
+    assert zc == [0.0, 8.0, 10.0]
+    top = ch.positions[np.abs(ch.positions[:, 2] - 10.0) < 1e-3]
+    assert top[:, 0].min() == pytest.approx(2.0, abs=0.02) and top[:, 0].max() == pytest.approx(38.0, abs=0.02)
+    assert top[:, 1].min() == pytest.approx(2.0, abs=0.02) and top[:, 1].max() == pytest.approx(18.0, abs=0.02)
+    # 圆弧：连续曲面（倒角区内 6 个中间 z 层），体积介于直切与无倒角之间，顶面内缩 b
+    zr = sorted(set(round(float(v), 3) for v in rd.positions[:, 2]))
+    assert len([z for z in zr if 8.0 < z < 10.0]) == 5
+    assert mesh_signed_volume(ch) < mesh_signed_volume(rd) < mesh_signed_volume(plain)
+    topr = rd.positions[np.abs(rd.positions[:, 2] - 10.0) < 1e-3]
+    assert topr[:, 0].min() == pytest.approx(2.0, abs=0.02)
+    # 双面斜切：上下各削去一份
+    assert mesh_signed_volume(bd) == pytest.approx(8000.0 - 2 * (8000.0 - v_exact), abs=0.4)
+    zb = sorted(set(round(float(v), 3) for v in bd.positions[:, 2]))
+    assert zb == [0.0, 2.0, 8.0, 10.0]
+    # 真实字形：圆弧倒角水密且具有连续过渡层
+    pr = _printer()
+    p = default_solid_params()
+    p.update({"font_id": "msyhbd.ttc#0", "text": "冯", "height": 120.0, "thickness": 16.0, "bold": 0.3,
+              "bevel_enabled": True, "bevel_size": 2.0, "bevel_segments": 6, "bevel_profile": "round", "bevel_where": "front"})
+    r = build_solid(p, pr)
+    assert r.ok and all(x.watertight for x in r.parts)
+    zlevels = sorted(set(round(float(v), 2) for v in r.parts[0].mesh.positions[:, 2]))
+    assert len([z for z in zlevels if 14.0 < z < 16.0]) >= 5
+    rc = build_solid({**p, "bevel_profile": "chamfer", "bevel_where": "both", "bevel_segments": 4}, pr)
+    assert rc.ok and all(x.watertight for x in rc.parts)
+
+
+def test_dxf_export_and_import_outline(tmp_path):
+    """DXF 图纸：发光字面板 / 底板轮廓导出；图纸导入自动生成（发光字 & 立体字）；非法文件给出明确错误。"""
+    from core.engine import build_letters, default_letter_params
+    from core.solid_engine import build_solid, default_solid_params
+    from core.dxf import export_outlines, write_dxf
+    from core.dxf_import import load_dxf_geometry, load_outline_parts
+    from shapely.geometry import box as _box
+    pr = _printer()
+    # ---- 基础 DXF 读写往返（带孔多边形 + 两部件）
+    src = _box(0, 0, 60, 30).difference(_box(20, 8, 40, 22)).union(_box(70, 0, 100, 30))
+    raw = tmp_path / "raw.dxf"
+    write_dxf(str(raw), [("OUTLINE", 7, src)])
+    geo, info = load_dxf_geometry(str(raw))
+    assert geo.area == pytest.approx(src.area, rel=1e-3) and info["parts"] == 2
+    parts = load_outline_parts(str(raw), scale=2.0)
+    assert len(parts) == 2 and parts[0]["w"] == pytest.approx(120.0, abs=0.2)
+    assert "ENDSEC" in raw.read_text(encoding="ascii") and "POLYLINE" in raw.read_text(encoding="ascii")
+    # ---- 发光字：导出面板 / 底板 DXF → 面板 DXF 回导自动生成发光字
+    p = default_letter_params(); p.update({"text": "羽电", "font_id": "msyhbd.ttc#0", "height": 120.0})
+    _rp = face_center = None
+    from core.fonts import font_by_id as _fb, get_face as _gf
+    from core.fonts import glyph_entries as _ge
+    _fi = _fb("msyhbd.ttc#0"); _face = _gf(_fi["path"], _fi["index"])
+    _ent, _ = _ge(_face, "羽", 120.0, 0.03)
+    _rp = _ent[0]["geom"].representative_point()
+    p["mounts"] = [{"id": "h1", "letter": 0, "type": "through", "x": float(_rp.x), "y": float(_rp.y), "diameter": 4.0, "enabled": True}]
+    r = build_letters(p, pr)
+    assert r.ok
+    out_dir = tmp_path / "dxf_out"
+    files = export_outlines(str(out_dir), "羽电", "letters", r, p)
+    names = [os.path.basename(f) for f in files]
+    assert any("透光面板轮廓" in n for n in names) and any("底壳底板轮廓" in n for n in names) and any("面板与底板轮廓" in n for n in names)
+    for f in files:
+        g2, inf2 = load_dxf_geometry(f)
+        assert not g2.is_empty and inf2["w"] > 50
+    # 底板 DXF 含分层：BASE_OUTER / BASE_CAVITY / MOUNT_HOLE；用 ezdxf 验证图层与实体
+    import ezdxf
+    base_doc = ezdxf.readfile(files[1])
+    layers_used = {e.dxf.layer for e in base_doc.modelspace()}
+    assert {"BASE_OUTER", "BASE_CAVITY", "MOUNT_HOLE"} <= layers_used
+    # 面板 DXF 回导 → 发光字整张图纸作为 1 个字自动生成
+    panel_dxf = files[0]
+    q = default_letter_params(); q.update({"import_outline": panel_dxf, "import_outline_name": os.path.basename(panel_dxf), "text": ""})
+    r2 = build_letters(q, pr)
+    assert r2.ok and len(r2.letters) == 1 and all(x.watertight for x in r2.parts)
+    assert r2.parts[0].id == "L0:base" and r2.part("L0:face") is not None
+    assert any(i.code == "outline_import" for i in r2.issues)
+    # 缩放参数生效：2× 图纸尺寸翻倍
+    r3 = build_letters({**q, "import_outline_scale": 2.0}, pr)
+    assert r3.ok and r3.size[0] == pytest.approx(r2.size[0] * 2.0, rel=0.02)
+    # ---- 立体字：导出轮廓 DXF → 回导生成立体字（叠加真实圆角）
+    s0 = default_solid_params(); s0.update({"text": "冯", "font_id": "msyhbd.ttc#0", "height": 100.0, "thickness": 12.0})
+    rs = build_solid(s0, pr)
+    sf = export_outlines(str(out_dir), "冯_立体字", "solid", rs, s0)
+    assert len(sf) == 1 and sf[0].endswith("轮廓.dxf")
+    gs, infos = load_dxf_geometry(sf[0])
+    assert infos["parts"] >= 1 and infos["w"] == pytest.approx(rs.size[0], rel=0.03)
+    q2 = default_solid_params(); q2.update({"import_outline": sf[0], "text": "", "thickness": 12.0,
+                                             "bevel_enabled": True, "bevel_size": 1.0, "bevel_segments": 4, "bevel_profile": "round"})
+    r4 = build_solid(q2, pr)
+    assert r4.ok and all(x.watertight for x in r4.parts) and len(r4.parts) == infos["parts"]
+    assert r4.size[1] == pytest.approx(rs.size[1] + 1.0, abs=0.6) and r4.size[0] >= rs.size[0]   # 高度来自图纸轮廓（已含 bold + 再次外扩 0.5）
+    # ---- 非法 / 不存在文件 → 明确错误
+    bad = tmp_path / "bad.dxf"
+    bad.write_text("not a dxf file", encoding="utf-8")
+    rb = build_solid({**default_solid_params(), "import_outline": str(bad)}, pr)
+    assert not rb.ok and any(i.code == "outline_import_fail" for i in rb.errors)
+    rl = build_letters({**default_letter_params(), "import_outline": str(tmp_path / "missing.dxf")}, pr)
+    assert not rl.ok and any(i.code == "outline_import_fail" for i in rl.errors)

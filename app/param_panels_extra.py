@@ -6,8 +6,8 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPlainT
 
 from . import theme as th
 from .param_panels import _BasePanel
-from .widgets import (FluentButton, ToggleSwitch, FluentComboBox, SegmentControl, ColorPickerButton, ParamSlider,
-                      make_field_row)
+from .widgets import (FluentButton, IconButton, ToggleSwitch, FluentComboBox, SegmentControl, ColorPickerButton, ParamSlider,
+                      make_field_row, show_toast)
 from core.fonts import list_fonts, font_by_id
 from core.signs_engine import ICONS
 
@@ -72,6 +72,19 @@ class SolidParamsPanel(_BasePanel):
         seg_al.changed.connect(lambda k: (not self._syncing) and st.set_param("align", k, "修改对齐方式", debounce=30))
         self._controls["align"] = seg_al
         card.add_widget(seg_al)
+        # ---- 图纸导入自动生成（DXF）
+        row_o = QWidget(card); ol = QHBoxLayout(row_o); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(6)
+        self.btn_outline = FluentButton("导入 DXF 图纸自动生成…", "secondary", "import", row_o, height=30)
+        self.btn_outline.setToolTip("导入 DXF 图纸（CorelDRAW / Illustrator / AutoCAD 导出的闭合轮廓），直接按图纸轮廓生成立体字（可叠加倒角、透明底板、背面连接筋）")
+        self.btn_outline.clicked.connect(self._on_import_outline)
+        ol.addWidget(self.btn_outline, 1)
+        self.btn_outline_clear = IconButton("trash", "清除导入图纸（恢复按文字生成）", 30, 15, parent=row_o)
+        self.btn_outline_clear.clicked.connect(self._on_clear_outline)
+        ol.addWidget(self.btn_outline_clear)
+        card.add_widget(row_o)
+        self.lbl_outline = QLabel("", card); self.lbl_outline.setWordWrap(True); self.lbl_outline.setFont(th.font(11))
+        card.add_widget(self.lbl_outline)
+        self.bind_slider(card, "import_outline_scale", "图纸缩放", 0.1, 5.0, 0.05, 2, "×", "仅在导入 DXF 图纸时生效：1.00× = 1 DXF 单位按 1 mm")
 
         # ---------- 立体与笔画 ----------
         card = self.add_card("stroke", "立体与笔画", "box")
@@ -93,12 +106,12 @@ class SolidParamsPanel(_BasePanel):
         seg_prof.changed.connect(lambda k: (not self._syncing) and st.set_param("bevel_profile", k, "切换倒角样式", debounce=30))
         self._controls["bevel_profile"] = seg_prof
         card.add_widget(make_field_row("倒角样式", seg_prof, parent=card))
-        self.bind_slider(card, "bevel_segments", "倒角分段", 1, 8, 1, 0, "段", "倒角轮廓细分的层数：越大越平滑（建议 3–6 段）")
+        self.bind_slider(card, "bevel_segments", "倒角分段", 1, 8, 1, 0, "段", "圆弧过渡的曲面细分段数（建议 6–8，越大越圆润）；直线斜切为单段连续斜面，无需分段")
         seg_wh = SegmentControl([("front", "正面"), ("back", "背面"), ("both", "双面")], st.params.get("bevel_where", "front"), card)
         seg_wh.changed.connect(lambda k: (not self._syncing) and st.set_param("bevel_where", k, "切换倒角位置", debounce=30))
         self._controls["bevel_where"] = seg_wh
         card.add_widget(make_field_row("倒角位置", seg_wh, parent=card))
-        tip_bv = QLabel("倒角仅作用于立体字本体（透明底板与背面连接筋不受影响）；圆弧过渡建议分段 ≥ 4。", card)
+        tip_bv = QLabel("真实连续倒角：直线斜切生成单段 45° 连续斜面，圆弧过渡生成连续圆弧曲面（非逐层阶梯内缩）；仅作用于立体字本体（透明底板与背面连接筋不受影响）。", card)
         tip_bv.setWordWrap(True); tip_bv.setFont(th.font(11)); self._hint(tip_bv)
         card.add_widget(tip_bv)
 
@@ -234,6 +247,43 @@ class SolidParamsPanel(_BasePanel):
     def _on_param_changed(self, path: str):
         if self.state.kind == "solid" and path == "font_id":
             self.sync()
+        if self.state.kind == "solid" and path in ("import_outline", "import_outline_name"):
+            self._sync_outline()
+
+    def _on_import_outline(self):
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, "选择 DXF 图纸（自动生成立体字）", "", "DXF 图纸 (*.dxf)")
+        if not path:
+            return
+        try:
+            from core.dxf_import import load_outline_parts
+            parts = load_outline_parts(path)
+            if not parts:
+                raise ValueError("未找到闭合轮廓")
+        except Exception as exc:
+            show_toast(self.window(), f"DXF 图纸读取失败：{exc}", "error", 4200)
+            return
+        if self.state.import_outline_file(path):
+            show_toast(self.window(), f"已导入图纸：{os.path.basename(path)}（{len(parts)} 个图形部件），正在自动生成立体字…", "success", 3200)
+
+    def _on_clear_outline(self):
+        self.state.clear_outline_file()
+        self._sync_outline()
+
+    def _sync_outline(self):
+        if self.state.kind != "solid" or not hasattr(self, "lbl_outline"):
+            return
+        t = th.theme()
+        name = self.state.params.get("import_outline_name") or ""
+        on = bool(self.state.params.get("import_outline"))
+        if on:
+            self.lbl_outline.setText(f"当前使用导入图纸：{name}（按图纸轮廓直接拉伸成立体字；文字输入暂不生效，可点右侧清除恢复）")
+            self.lbl_outline.setStyleSheet(f"color: {t.accent}; background: transparent;")
+        else:
+            self.lbl_outline.setText("图纸导入（可选）：导入 DXF 闭合轮廓可直接生成任意 Logo / 异形立体字；未导入时按上方文字生成。")
+            self.lbl_outline.setStyleSheet(f"color: {t.text_mute}; background: transparent;")
+        if hasattr(self, "btn_outline_clear"):
+            self.btn_outline_clear.setVisible(on)
 
     def sync(self, *args):
         if self.state.kind != "solid":
@@ -269,6 +319,7 @@ class SolidParamsPanel(_BasePanel):
             cur_adv = "1" if self.state.params.get("use_advance", True) else "0"
             if self._adv_seg.current() != cur_adv:
                 self._adv_seg.setCurrent(cur_adv, emit=False)
+            self._sync_outline()
         finally:
             self._syncing = False
 

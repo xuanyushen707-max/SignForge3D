@@ -783,6 +783,38 @@ class AppState(QObject):
         self.documentChanged.emit()
         self.schedule_build(20)
 
+    def import_outline_file(self, path: str):
+        """导入 DXF 图纸作为当前立体字 / 发光字的轮廓来源（复制到数据目录以便项目保存）。"""
+        if self.kind not in ("letters", "solid") or not path or not os.path.isfile(path):
+            return False
+        base = os.path.basename(path)
+        dst = path
+        try:
+            d = os.path.join(proj.app_data_dir(), "outlines")
+            os.makedirs(d, exist_ok=True)
+            dst = os.path.join(d, f"{int(time.time() * 1000)}_{base}")
+            import shutil
+            shutil.copyfile(path, dst)
+        except Exception:
+            dst = path
+        self._push_undo(f"导入图纸：{base}", "")
+        self.params["import_outline"] = dst
+        self.params["import_outline_name"] = base
+        self.dirty = True
+        self.documentChanged.emit()
+        self.schedule_build(20)
+        return True
+
+    def clear_outline_file(self):
+        if self.kind not in ("letters", "solid") or not self.params.get("import_outline"):
+            return
+        self._push_undo("清除导入图纸", "")
+        self.params["import_outline"] = ""
+        self.params["import_outline_name"] = ""
+        self.dirty = True
+        self.documentChanged.emit()
+        self.schedule_build(20)
+
     def apply_box_template(self, key: str):
         if self.kind != "box" or key not in CARDBOX_TEMPLATES:
             return
@@ -977,7 +1009,15 @@ class AppState(QObject):
         if res is None:
             return {"ok": False, "files": [], "reports": [], "error": "模型尚未生成"}
         base = base_name or "".join(c if c not in '\\/:*?"<>|' else "_" for c in (self.doc.get("name") or "SignForge"))
-        opts = options or {"assembly_3mf": True, "flat_3mf": True, "stl": True, "manifest": True}
+        opts = options or {"assembly_3mf": True, "flat_3mf": True, "stl": True, "manifest": True, "dxf": True}
         self.doc["ui"] = {"hidden": sorted(self.hidden), "locked": sorted(self.locked), "selected": self.selection}
         report = export_all(out_dir, base, self.doc, res, self.printer(), opts)
+        # ---- 发光字 / 立体字：同时导出 DXF 轮廓图纸（面板 / 底板 / 整体轮廓）
+        if opts.get("dxf", True) and self.kind in ("letters", "solid") and res.ok:
+            try:
+                from core.dxf import export_outlines
+                extra = export_outlines(out_dir, base, self.kind, res, self.params)
+                report.setdefault("files", []).extend(extra)
+            except Exception:
+                pass
         return report

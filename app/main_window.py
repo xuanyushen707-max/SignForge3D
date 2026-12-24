@@ -93,6 +93,9 @@ class ExportDialog(QDialog):
         cl.addWidget(make_toggle_row("平铺打印布局彩色 3MF", self.tg_flat, "按打印机平台自动排布每个打印零件，避免重叠，适合直接拖入切片软件", card))
         cl.addWidget(make_toggle_row("STL 分件导出", self.tg_stl, "每个零件独立 STL（不保留颜色信息）", card))
         cl.addWidget(make_toggle_row("颜色 / 部件清单（JSON + CSV）", self.tg_manifest, "记录零件颜色、可打印标识、三角面数与校验结果", card))
+        self.tg_dxf = ToggleSwitch(card, True)
+        cl.addWidget(make_toggle_row("DXF 图纸（面板 / 底板轮廓）", self.tg_dxf,
+                                     "发光字：导出透光面板轮廓、底壳底板轮廓（外轮廓 / 字腔内腔 / 安装孔分层）DXF 图纸，可用于激光切割、雕刻机、CNC；立体字：导出整体轮廓 DXF", card))
         lay.addWidget(card)
         # 输出位置
         row1 = QWidget(self); h1 = QHBoxLayout(row1); h1.setContentsMargins(0, 0, 0, 0); h1.setSpacing(6)
@@ -149,7 +152,7 @@ class ExportDialog(QDialog):
 
     def options(self) -> dict:
         return {"assembly_3mf": self.tg_asm.isChecked(), "flat_3mf": self.tg_flat.isChecked(),
-                "stl": self.tg_stl.isChecked(), "manifest": self.tg_manifest.isChecked()}
+                "stl": self.tg_stl.isChecked(), "manifest": self.tg_manifest.isChecked(), "dxf": self.tg_dxf.isChecked()}
 
     def _accept(self):
         if not any(self.options().values()):

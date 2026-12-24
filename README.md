@@ -25,6 +25,16 @@
 | **使用说明** | 新增 [使用说明.md](使用说明.md)：安装与启动、界面速览与快捷键、五大建模模块操作步骤、打印机配置、导出 3MF/STL、一键发布 Bambu Studio、项目管理、FAQ、许可声明。 |
 | **开源发布** | 代码开源至 GitHub（`xuanyushen707-max/SignForge3D`），附带自定义许可 [LICENSE](LICENSE)：个人与商铺可免费使用，禁止二次售卖；安装包通过 Releases 直接下载；`.gitignore` 排除构建产物与临时输出。 |
 
+## 0. v1.7 新增功能（本轮迭代）
+
+| 功能 | 说明 |
+| --- | --- |
+| **修复：字体倒角改为真实连续倒角（非逐层梯形内缩）** | 针对反馈“倒角不是倒角，是一层一层梯形内缩上去的 / 侧面有锯齿不圆润”，重写 `core/solid_engine.py` 倒角几何：以「二维环带布尔 + 三角化抬升」在相邻内缩截面之间连续放样出真实过渡面——**直线斜切**为单段 45° 连续斜面（解析体积精确校验），**圆弧过渡**为多段连续圆弧曲面（分段 6–8 越圆润），支持正面 / 背面 / 双面（双面 = 前后两壳体实体求交）；侧带平滑法线着色，打印与预览均不再出现台阶；过细笔画自动缩小倒角量或保持直边，并逐级校验水密。 |
+| **修复：输入文字后模型偏左 / 显示不全** | `app/pages/modeling.py` 中当模型尺寸变化超过 12% 或中心偏移超过 6% 时，视口自动重新居中并适配（保持当前旋转角度、即时生效）；输入更长文字、切换字体或导入图纸后模型始终居中完整显示。 |
+| **新增：图纸导入自动生成（DXF → 3D 模型）** | 立体字与发光字“文字”卡片新增「导入 DXF 图纸自动生成…」按钮、「图纸缩放（0.1–5.0×）」与清除按钮。`core/dxf_import.py`（基于 `ezdxf`）读取 DXF 闭合轮廓（LWPOLYLINE / POLYLINE / CIRCLE / ARC / ELLIPSE / SPLINE / LINE 闭合链与块引用），按奇偶嵌套自动区分外轮廓与孔洞并居中：**立体字**按图纸轮廓直接拉伸（可叠加笔画加粗、字体倒角、透明底板、背面连接筋、颜色）；**发光字**把整张图纸轮廓作为整体自动生成底壳、透光面板、LED 灯条与卡扣、安装孔位、立牌底座等完整模型；导入文件复制到 `%LOCALAPPDATA%\SignForge3D\outlines\` 随项目保存。 |
+| **新增：导出 DXF 图纸（面板 / 底板）** | 发光字导出新增 3 个 ASCII DXF（R12、毫米、分图层，可直接用于激光切割 / 雕刻机 / CNC）：`_透光面板轮廓.dxf`（PANEL）、`_底壳底板轮廓.dxf`（BASE_OUTER 外轮廓 / BASE_CAVITY 字腔内腔 / MOUNT_HOLE 安装通孔）、`_面板与底板轮廓.dxf`（合并图层）；立体字导出 `_轮廓.dxf`；导出对话框新增「DXF 图纸（面板 / 底板轮廓）」开关（默认勾选）。3MF / STL / 颜色清单导出保持不变。 |
+| **其他** | 依赖新增 `ezdxf==1.4.5`（`build_exe.bat` 增加 `--collect-all ezdxf`）；版本号 v1.7.0；使用说明新增第十四章「图纸导入自动生成与 DXF 图纸导出」及 FAQ。 |
+
 ## 0. v1.6 新增功能（上一轮迭代）
 
 | 功能 | 说明 |
@@ -208,10 +218,10 @@ dist\SignForge3D\SignForge3D.exe
 
 ```bat
 :: 核心测试（字体/装配/间隙/孔位/单向倒钩卡扣/侧面引线孔/立式空心底座/镶嵌凹刻/图片识别/立体字透明底板与背面连接筋/字体倒角/钥匙牌·钥匙扣/名片座/主流打印机预设库/3MF/STL/项目）
-python -m pytest tests/test_core.py -q          → 71 passed
+python -m pytest tests/test_core.py -q          → 73 passed
 
 :: UI 端到端功能验证（真实主窗口 + 控制器）
-python tests/ui_e2e.py                          → 171 passed, 0 failed
+python tests/ui_e2e.py                          → 187 passed, 0 failed
 ```
 
 3MF 导出样例与 Bambu Studio 人工兼容测试清单见 [docs/3MF验证与BambuStudio兼容测试说明.md](docs/3MF验证与BambuStudio兼容测试说明.md)。
@@ -256,7 +266,9 @@ D:\SignForge3D\
     mesh.py                  拉伸、实体并集、三维钻孔、变换、水密校验、特征边
     engine.py                发光字引擎（单向倒钩卡扣、侧面引线孔、立式空心底座+连接处接线孔）
     image_sign.py            警示牌图片离线识别（主色/形状/图案）
-    solid_engine.py          实心立体艺术字引擎（透明底板 / 背面深色连接筋 / 字体倒角）
+    solid_engine.py          实心立体艺术字引擎（透明底板 / 背面深色连接筋 / 真实连续倒角 / 图纸导入）
+    dxf.py                   DXF 图纸导出（发光字面板/底板轮廓、立体字轮廓，分图层）
+    dxf_import.py            DXF 图纸导入（闭合轮廓 → 多边形，供“图纸导入自动生成”）
     box_engine.py            名片座引擎（斜插阶梯格单/两/三格 + 前面板文字 凸出 / 镶嵌平色 / 凹刻）
     signs_engine.py          警示牌 / 车牌 / 钥匙牌·钥匙扣 / 立牌灯箱引擎（凸出 / 镶嵌 / 凹刻）
     classplate_engine.py     班级班牌引擎
@@ -265,8 +277,8 @@ D:\SignForge3D\
     printer_catalog.py       主流 3D 打印机内置预设库（42 款，含四头/双喷/多色）与旧配置合并
     bambu_studio.py          Bambu Studio 定位与一键发布（导出 3MF → 启动打开）
   profiles/printers.json     打印机预设（可编辑）
-  tests/test_core.py         pytest 测试（71 项）
-  tests/ui_e2e.py            UI 端到端验证脚本（171 项）
+  tests/test_core.py         pytest 测试（73 项）
+  tests/ui_e2e.py            UI 端到端验证脚本（187 项）
   docs/                      许可证核实、3MF 校验与 Bambu 说明、截图
   examples/输出样例/          真实导出的 3MF / STL / 清单 / 示例项目
 ```

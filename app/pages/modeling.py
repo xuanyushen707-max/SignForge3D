@@ -1,6 +1,8 @@
 """发光字建模工作区：对象树 + 3D 视口 + 参数面板。"""
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import Qt, QEvent, QPoint, QTimer
 from PySide6.QtGui import QPainter, QColor, QPen
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QSplitter, QLabel, QSizePolicy
@@ -61,6 +63,7 @@ class _ModelingBase(QWidget):
         self._pick_mode: str | None = None
         self._fit_pending = True
         self._last_doc = None
+        self._last_bounds = None
         self.viewport: Viewport | None = None
         state.modelStarted.connect(self._on_model_started)
         state.modelProgress.connect(self._on_model_progress)
@@ -87,6 +90,7 @@ class _ModelingBase(QWidget):
         if self.state.doc is not self._last_doc:
             self._last_doc = self.state.doc
             self._fit_pending = True
+            self._last_bounds = None
             self._set_pick_mode(None)
         self._refresh_empty()
 
@@ -119,9 +123,24 @@ class _ModelingBase(QWidget):
             ax, ay = p.get("x", 256) - 2 * sm, p.get("y", 256) - 2 * sm
             out = res.size[0] > ax + 0.01 or res.size[1] > ay + 0.01
             vp.set_bed_out(out)
+        b_new = tuple(res.bounds) if (res is not None and res.bounds[3] > res.bounds[0]) else None
         if self._fit_pending:
             self._fit_pending = False
             vp.fit_view(animate=False)
+        elif b_new is not None and self._last_bounds is not None:
+            # 文字 / 图纸 / 尺寸变化较大时自动重新居中并适配视图，避免模型偏左或被裁切
+            b0 = self._last_bounds
+            s0 = (b0[3] - b0[0], b0[4] - b0[1], b0[5] - b0[2])
+            s1 = (b_new[3] - b_new[0], b_new[4] - b_new[1], b_new[5] - b_new[2])
+            d0 = math.sqrt(sum(v * v for v in s0)) or 1.0
+            d1 = math.sqrt(sum(v * v for v in s1))
+            c0 = ((b0[0] + b0[3]) / 2.0, (b0[1] + b0[4]) / 2.0, (b0[2] + b0[5]) / 2.0)
+            c1 = ((b_new[0] + b_new[3]) / 2.0, (b_new[1] + b_new[4]) / 2.0, (b_new[2] + b_new[5]) / 2.0)
+            cd = math.dist(c0, c1)
+            ratio = max(d1 / d0, d0 / max(d1, 1e-6))
+            if ratio > 1.12 or cd > 0.06 * max(d0, d1):
+                vp.fit_view(animate=False)
+        self._last_bounds = b_new
         vp.set_busy(False)
         self._refresh_empty()
 

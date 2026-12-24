@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import math
+import os
 import time
 
 from shapely import affinity
-from shapely.geometry import Polygon, MultiPolygon, LineString
+from shapely.geometry import Polygon, MultiPolygon, LineString, Point
 from shapely.ops import unary_union, nearest_points
 
 from .engine import Issue, Part, ModelResult, params_hash, layout_letters
 from .fonts import get_face, font_by_id, glyph_entries
 from .geom2d import polygonal, safe_buffer, polygons_list, geom_area
-from .mesh import extrude_geom, union_solids, check_watertight_any, Mesh, EMPTY_MESH
+import numpy as np
+
+from .mesh import (extrude_geom, extrude_polygon, union_solids, check_watertight_any, Mesh, EMPTY_MESH,
+                   _clean_ring, _ring_area2, _triangulate_rings)
 
 SOLID_DEFAULT_FONT = "greatvibes-regular.ttf#0"
 
@@ -56,6 +60,7 @@ def default_solid_params() -> dict:
         "part_colors": {},
         "printer_id": "bambu_a1",
         "export_layout": "assembly",
+        "import_outline": "", "import_outline_name": "", "import_outline_scale": 1.0,
         "curve_tol": 0.03,
         "explode": 0.0,
     }
@@ -208,54 +213,278 @@ def _compute_connectors(comps: list, max_gap: float, width: float):
     return geo, bridges, max(0, len(roots) - 1)
 
 
-def _bevel_inset(b: float, t: float, profile: str) -> float:
-    """倒角轮廓内缩量：t∈(0,1] 为倒角区内位置（0 起坡 → 1 端面）。chamfer 线性(45°)，round 为四分之一圆弧。"""
-    if profile == "round":
-        return b * (1.0 - math.sqrt(max(0.0, 1.0 - t * t)))
-    return b * t
+def _manifold_tris3(pg):
+    """用 manifold3d 对带孔二维多边形做可靠三角化（拉伸极薄实体取其顶面三角形）。
+    返回 [((x0,y0),(x1,y1),(x2,y2)), ...]，每个三角形在 XY 平面为逆时针。"""
+    try:
+        import manifold3d
+        if pg is None or pg.is_empty:
+            return []
+        if pg.geom_type != "Polygon":
+            out_all = []
+            for sub in polygons_list(pg):
+                out_all.extend(_manifold_tris3(sub))
+            return out_all
+        ext = _clean_ring(list(pg.exterior.coords), ccw=True)
+        if not ext:
+            return []
+        holes = [h for h in (_clean_ring(list(r.coords), ccw=False) for r in pg.interiors) if h]
+        rings = [[(float(x), float(y)) for x, y in r] for r in ([ext] + holes)]
+        cs = manifold3d.CrossSection(rings)
+        if cs.is_empty():
+            return []
+        eps = 1e-3
+        man = cs.extrude(eps)
+        if man.status() != manifold3d.Error.NoError:
+            return []
+        om = man.to_mesh()
+        v = np.asarray(om.vert_properties)[:, :3].astype(np.float64)
+        t = np.asarray(om.tri_verts).astype(np.int64)
+        out = []
+        for tri in t:
+            p0, p1, p2 = v[tri[0]], v[tri[1]], v[tri[2]]
+            if p0[2] > eps * 0.5 and p1[2] > eps * 0.5 and p2[2] > eps * 0.5:
+                cr = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0])
+                if abs(cr) < 1e-12:
+                    continue
+                if cr < 0:
+                    p1, p2 = p2, p1
+                out.append(((float(p0[0]), float(p0[1])), (float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1]))))
+        return out
+    except Exception:
+        return []
+
+
+def _bevel_shell(poly, z0: float, z1: float, b: float, n: int, profile: str):
+    """生成带「顶端连续倒角」的闭合实体（单一水密壳体）：
+    底面 P@z0 → 直壁 P 到 z1-b → 在 (P, z1-b) 与 (内缩轮廓 P_b, z1) 之间用『环带三角化抬升』
+    生成连续的斜切平面或圆弧曲面（无阶梯）→ 顶盖 P_b。
+    拓扑退化（内缩后轮廓消失 / 孔洞合并 / 无效）时返回 None。"""
+    try:
+        zs = z1 - b
+        if b <= 1e-4 or zs < z0 - 1e-6:
+            return None
+        n = max(1, int(n))
+        # 多级截面：k=0 原轮廓 @ z1-b -> k=n 内缩 b @ z1（圆弧按 1-sqrt(1-t^2) 内缩，直线斜切按 t 线性内缩）
+        levels = []
+        for k in range(n + 1):
+            t = k / float(n)
+            if k == 0:
+                pg = poly
+            else:
+                ins = (b * (1.0 - math.sqrt(max(0.0, 1.0 - t * t)))) if profile == "round" else (b * t)
+                pg = polygonal(poly.buffer(-ins, join_style=2, mitre_limit=2.4))
+                if pg.is_empty or (not pg.is_valid) or geom_area(pg) < 0.2:
+                    return None
+            levels.append((pg, float((z1 - b) + b * t)))
+        pb = levels[-1][0]
+
+        def rings_of(pg):
+            ext = _clean_ring(list(pg.exterior.coords), ccw=True)
+            holes = [h for h in (_clean_ring(list(r.coords), ccw=False) for r in pg.interiors) if h]
+            return ([ext] if ext else []) + holes
+
+        flat_pts = []      # 平面三角形（侧壁 / 端盖）：每面独立顶点 + 面法线
+        flat_nrm = []
+        band_pts = []      # 倒角/圆弧带三角形：按位置平滑法线
+        band_nrm = []
+        band_tag = []
+
+        def add_flat(p0, p1, p2):
+            a_ = np.asarray(p1, dtype=np.float64) - np.asarray(p0, dtype=np.float64)
+            b_ = np.asarray(p2, dtype=np.float64) - np.asarray(p0, dtype=np.float64)
+            nrm = np.cross(a_, b_)
+            ln = float(np.linalg.norm(nrm))
+            if ln < 1e-12:
+                return
+            nrm = nrm / ln
+            flat_pts.extend([p0, p1, p2])
+            flat_nrm.extend([nrm, nrm, nrm])
+
+        def add_band(p0, p1, p2):
+            a_ = np.asarray(p1, dtype=np.float64) - np.asarray(p0, dtype=np.float64)
+            b_ = np.asarray(p2, dtype=np.float64) - np.asarray(p0, dtype=np.float64)
+            nrm = np.cross(a_, b_)
+            ln = float(np.linalg.norm(nrm))
+            if ln < 1e-12:
+                return
+            nrm = nrm / ln
+            band_pts.extend([p0, p1, p2])
+            band_nrm.extend([nrm, nrm, nrm])
+
+        # ---- 1) 直壁（z0 → zs），P 的轮廓环
+        for r in rings_of(poly):
+            m = len(r)
+            for i in range(m):
+                x1, y1 = r[i]
+                x2, y2 = r[(i + 1) % m]
+                add_flat((x1, y1, z0), (x2, y2, z0), (x2, y2, zs))
+                add_flat((x1, y1, z0), (x2, y2, zs), (x1, y1, zs))
+
+        # ---- 2) 各级截面之间的连续过渡带（环带三角化抬升，外环取低 z、内环取高 z；连续斜面 / 圆弧面，无阶梯）
+        for k in range(n):
+            pg_lo, z_lo = levels[k]
+            pg_hi, z_hi = levels[k + 1]
+            if abs(z_hi - z_lo) < 1e-9:
+                continue
+            band = pg_lo.difference(pg_hi)
+            if band.is_empty:
+                continue
+            b_hi = pg_hi.boundary
+            for comp in polygons_list(band):
+                for (q0, q1, q2) in _manifold_tris3(comp):
+                    def _zt(q):
+                        try:
+                            return z_hi if b_hi.distance(Point(q[0], q[1])) < 1e-3 else z_lo
+                        except Exception:
+                            return z_lo
+                    add_band((q0[0], q0[1], _zt(q0)), (q1[0], q1[1], _zt(q1)), (q2[0], q2[1], _zt(q2)))
+
+        # ---- 3) 顶盖（+Z，内缩轮廓 P_b）
+        for (q0, q1, q2) in _manifold_tris3(pb):
+            add_flat((q0[0], q0[1], z1), (q1[0], q1[1], z1), (q2[0], q2[1], z1))
+
+        # ---- 4) 底面（-Z，完整轮廓 P）
+        for (q0, q1, q2) in _manifold_tris3(poly):
+            add_flat((q0[0], q0[1], z0), (q2[0], q2[1], z0), (q1[0], q1[1], z0))
+
+        if not flat_pts and not band_pts:
+            return None
+        # ---- 5) 合并顶点 / 法线（倒角带内部按位置累计面积加权平滑法线）
+        pos = list(flat_pts) + list(band_pts)
+        nor = [tuple(float(v) for v in nv) for nv in flat_nrm]
+        # 倒角带平滑
+        acc = {}
+        keys = []
+        for p3 in band_pts:
+            k = (round(p3[0], 4), round(p3[1], 4), round(p3[2], 4))
+            keys.append(k)
+        for i, k in enumerate(keys):
+            v = acc.get(k)
+            nv = band_nrm[i]
+            if v is None:
+                acc[k] = np.array(nv, dtype=np.float64)
+            else:
+                v += nv
+        for i, k in enumerate(keys):
+            v = acc[k]
+            ln = float(np.linalg.norm(v))
+            nor.append(tuple(float(x) for x in ((v / ln) if ln > 1e-12 else band_nrm[i])))
+        if not pos:
+            return None
+        idx = np.arange(len(pos), dtype=np.uint32).reshape(-1, 3)
+        res = Mesh(np.asarray(pos, dtype=np.float32), np.asarray(nor, dtype=np.float32), idx)
+        wt = check_watertight_any(res)
+        if not wt.get("watertight"):
+            return None
+        return res
+    except Exception:
+        return None
+
+
+def _mirror_z(mesh: Mesh, z_sum: float) -> Mesh:
+    """把网格沿 Z 镜像（z' = z_sum - z），自动翻转三角形绕序与法线。"""
+    from .mesh import transform_mesh
+    return transform_mesh(mesh, ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, -1.0)), (0.0, 0.0, float(z_sum)))
 
 
 def _extrude_beveled(geom, z0: float, z1: float, size: float, segments: int, profile: str, where: str):
-    """带倒角拉伸：逐层内缩切片（每层为真实水密拉伸体）逼近斜切 / 圆弧倒角，可作用于正面、背面或双面。"""
+    """带真实连续倒角的拉伸：顶端 / 底端倒角分别由单一水密壳体 `_bevel_shell` 生成
+    （直线斜切为单段连续斜面、圆弧过渡为多段连续曲面，均非阶梯）；双面倒角为两壳体求交。
+    过细笔画 / 微小内孔自动缩小该处倒角量或保持直边，并逐级校验水密，保证结果一定是水密实体。"""
     total = z1 - z0
     front = where in ("front", "both")
     back = where in ("back", "both")
     if (not front and not back) or total <= 0.2 or size <= 0.01:
         return extrude_geom(geom, z0, z1)
-    b = max(0.05, min(float(size), total * (0.45 if (front and back) else 0.9)))
+    b_full = max(0.05, min(float(size), total * (0.45 if (front and back) else 0.9)))
     n = max(1, int(segments))
-    layers = []
-    zb = z0 + (b if back else 0.0)
-    zt = z1 - (b if front else 0.0)
-    if zt - zb > 1e-4:
-        layers.append(extrude_geom(geom, zb, zt))
+    if profile != "round":
+        n = 1                                  # 直线斜切为连续平面：单段即精确，无需中间层
+    polys = polygons_list(geom)
+    if not polys:
+        return extrude_geom(geom, z0, z1)
 
-    def slice_geo(ins: float):
-        if ins <= 1e-4:
-            return geom
-        g2 = safe_buffer(geom, -ins)
-        return g2 if (not g2.is_empty and geom_area(g2) > 0.05) else None
+    def build(sc_list, maker):
+        for sc in sc_list:
+            b = b_full * sc
+            if b < 0.08:
+                break
+            m = maker(b)
+            if m is not None and not m.is_empty:
+                return m
+        return None
 
-    if front:
-        for i in range(1, n + 1):
-            g2 = slice_geo(_bevel_inset(b, i / n, profile))
-            if g2 is None:
-                continue
-            za = z1 - b + b * (i - 1) / n
-            zb2 = z1 - b + b * i / n
-            layers.append(extrude_geom(g2, za, zb2))
-    if back:
-        for i in range(1, n + 1):
-            g2 = slice_geo(_bevel_inset(b, i / n, profile))
-            if g2 is None:
-                continue
-            za = z0 + b * (1.0 - i / n)
-            zb2 = z0 + b * (1.0 - (i - 1) / n)
-            layers.append(extrude_geom(g2, za, zb2))
-    meshes = [m for m in layers if not m.is_empty]
+    def front_shell(poly, b):
+        return _bevel_shell(poly, z0, z1, b, n, profile)
+
+    def back_shell(poly, b):
+        m = _bevel_shell(poly, 0.0, total, b, n, profile)
+        return None if m is None else _mirror_z(m, z1)
+
+    parts = []
+    scales = (1.0, 0.75, 0.5, 0.3)
+    for poly in polys:
+        fa = build(scales, lambda b, p=poly: front_shell(p, b)) if front else None
+        ba = build(scales, lambda b, p=poly: back_shell(p, b)) if back else None
+        if front and back:
+            if fa is None and ba is None:
+                parts.append(extrude_polygon(poly, z0, z1))
+            elif fa is None:
+                parts.append(ba)               # 仅底端倒角（顶端完整）
+            elif ba is None:
+                parts.append(fa)               # 仅顶端倒角（底端完整）
+            else:
+                inter = _intersect_solids(fa, ba)
+                if inter is not None and not inter.is_empty and check_watertight_any(inter).get("watertight"):
+                    parts.append(inter)
+                else:
+                    # 交集失败：退而求其次只用顶端倒角壳体（仍水密）
+                    parts.append(fa)
+        elif front:
+            parts.append(fa if fa is not None else extrude_polygon(poly, z0, z1))
+        elif back:
+            parts.append(ba if ba is not None else extrude_polygon(poly, z0, z1))
+    meshes = [m for m in parts if m is not None and not m.is_empty]
     if not meshes:
         return extrude_geom(geom, z0, z1)
-    return meshes[0] if len(meshes) == 1 else union_solids(meshes)
+    if len(meshes) == 1:
+        return meshes[0]
+    u = union_solids(meshes)
+    if u is not None and not u.is_empty and check_watertight_any(u).get("watertight"):
+        return u
+    from .mesh import merge_meshes
+    return merge_meshes(meshes)
+
+
+def _intersect_solids(a: Mesh, b: Mesh):
+    """manifold3d 实体求交（a ^ b），失败返回 None。"""
+    try:
+        import manifold3d
+        from .mesh import weld_mesh, flatten_mesh, mesh_signed_volume
+        if a is None or b is None or a.is_empty or b.is_empty:
+            return None
+        pa, ta = weld_mesh(a)
+        pb, tb = weld_mesh(b)
+        ma = manifold3d.Manifold(manifold3d.Mesh(vert_properties=pa, tri_verts=ta))
+        mb = manifold3d.Manifold(manifold3d.Mesh(vert_properties=pb, tri_verts=tb))
+        if ma.status() != manifold3d.Error.NoError or mb.status() != manifold3d.Error.NoError:
+            return None
+        r = ma ^ mb
+        if r.status() != manifold3d.Error.NoError:
+            return None
+        om = r.to_mesh()
+        p = np.asarray(om.vert_properties)[:, :3].astype(np.float32)
+        t = np.asarray(om.tri_verts).astype(np.uint32)
+        if len(t) == 0:
+            return None
+        out = flatten_mesh(Mesh(p, np.zeros_like(p), t))
+        if mesh_signed_volume(out) < 0:
+            out.indices = out.indices[:, [0, 2, 1]].copy()
+            out.normals = -out.normals
+        return out
+    except Exception:
+        return None
 
 
 def build_solid(params: dict, printer: dict | None = None, progress=None, cancel=None) -> ModelResult:
@@ -270,27 +499,8 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
         return bool(cancel and cancel())
 
     tick(0.05, "解析字体与文字…")
-    fid = params.get("font_id") or SOLID_DEFAULT_FONT
-    finfo = font_by_id(fid)
-    if finfo is None and params.get("font_path"):
-        finfo = {"id": fid, "name": fid, "path": params["font_path"], "index": int(params.get("font_index", 0))}
-    if finfo is None:
-        res.issues.append(Issue("error", "font_missing", f"未找到字体：{fid}", hint="请选择其它字体或导入 TTF/OTF 字体。"))
-        res.ok = False
-        return res
-    try:
-        face = get_face(finfo["path"], int(finfo.get("index", 0)))
-    except Exception as exc:
-        res.issues.append(Issue("error", "font_load", f"字体加载失败：{exc}", hint="请更换字体文件。"))
-        res.ok = False
-        return res
-
-    text = str(params.get("text", "")).strip()
-    if not text:
-        res.issues.append(Issue("error", "text_empty", "请输入要建模的文字。", hint="例如英文连笔：Dream、Beauty；中文：欢迎光临。"))
-        res.ok = False
-        return res
-
+    imp_path = str(params.get("import_outline") or "").strip()
+    imp_scale = float(params.get("import_outline_scale", 1.0) or 1.0)
     height = float(params.get("height", 80.0))
     spacing = float(params.get("letter_spacing", 0.0))
     line_spacing = float(params.get("line_spacing", 1.25))
@@ -324,16 +534,52 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
             return extrude_geom(geo, letter_z0, letter_z0 + thickness)
         return _extrude_beveled(geo, letter_z0, letter_z0 + thickness, eff_b, bv_segs, bv_profile, bv_where)
 
-    try:
-        placed, missing = _layout_uniform(face, text, height, spacing, line_spacing, align, use_advance, curve_tol)
-    except Exception as exc:
-        res.issues.append(Issue("error", "glyph_fail", f"字形轮廓解析失败：{exc}", hint="请更换字体或简化文字。"))
-        res.ok = False
-        return res
-    if missing:
-        res.issues.append(Issue("warning", "glyph_missing",
-                                f"字体“{finfo['name']}”缺少字符：{'、'.join(missing)}，已跳过。",
-                                hint="英文花体艺术字体通常只包含拉丁字母；中文请切换“艺术·中文”或中文系统字体。"))
+    finfo = {"name": "字体"}
+    placed = []
+    missing = []
+    if imp_path:
+        # ---- 图纸导入自动生成：读取 DXF 闭合轮廓直接拉伸成立体字
+        try:
+            from .dxf_import import load_outline_parts
+            placed = load_outline_parts(imp_path, scale=imp_scale, spacing_mm=max(2.0, spacing if spacing > 0 else 4.0))
+        except Exception as exc:
+            res.issues.append(Issue("error", "outline_import_fail", f"DXF 图纸导入失败：{exc}",
+                                    hint="请确认文件为有效的 DXF 图纸且包含闭合轮廓（可尝试在 CAD / CorelDRAW 中重新导出 DXF）。"))
+            res.ok = False
+            res.stats = {"ms": round((time.perf_counter() - t0) * 1000, 1)}
+            return res
+        res.issues.append(Issue("info", "outline_import",
+                                f"已启用图纸导入：{params.get('import_outline_name') or os.path.basename(imp_path)}（{len(placed)} 个图形部件，缩放 {imp_scale:.2f}×，1 DXF 单位 = 1 mm）。"))
+    else:
+        fid = params.get("font_id") or SOLID_DEFAULT_FONT
+        finfo = font_by_id(fid)
+        if finfo is None and params.get("font_path"):
+            finfo = {"id": fid, "name": fid, "path": params["font_path"], "index": int(params.get("font_index", 0))}
+        if finfo is None:
+            res.issues.append(Issue("error", "font_missing", f"未找到字体：{fid}", hint="请选择其它字体或导入 TTF/OTF 字体。"))
+            res.ok = False
+            return res
+        try:
+            face = get_face(finfo["path"], int(finfo.get("index", 0)))
+        except Exception as exc:
+            res.issues.append(Issue("error", "font_load", f"字体加载失败：{exc}", hint="请更换字体文件。"))
+            res.ok = False
+            return res
+        text = str(params.get("text", "")).strip()
+        if not text:
+            res.issues.append(Issue("error", "text_empty", "请输入要建模的文字。", hint="例如英文连笔：Dream、Beauty；中文：欢迎光临。"))
+            res.ok = False
+            return res
+        try:
+            placed, missing = _layout_uniform(face, text, height, spacing, line_spacing, align, use_advance, curve_tol)
+        except Exception as exc:
+            res.issues.append(Issue("error", "glyph_fail", f"字形轮廓解析失败：{exc}", hint="请更换字体或简化文字。"))
+            res.ok = False
+            return res
+        if missing:
+            res.issues.append(Issue("warning", "glyph_missing",
+                                    f"字体“{finfo['name']}”缺少字符：{'、'.join(missing)}，已跳过。",
+                                    hint="英文花体艺术字体通常只包含拉丁字母；中文请切换“艺术·中文”或中文系统字体。"))
     if not placed:
         res.issues.append(Issue("error", "no_glyphs", "没有可建模的有效字形。", hint="请检查文字内容与字体是否匹配（英文花体需输入英文字母）。"))
         res.ok = False

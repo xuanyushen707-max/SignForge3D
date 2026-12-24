@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -180,6 +181,7 @@ def default_letter_params() -> dict:
         "mounts": [],
         "printer_id": "bambu_a1",
         "export_layout": "assembly",  # assembly | flat
+        "import_outline": "", "import_outline_name": "", "import_outline_scale": 1.0,
         "curve_tol": 0.03,
         "explode": 0.0,
     }
@@ -428,49 +430,72 @@ def build_letters(params: dict, printer: dict | None = None,
         return bool(cancel and cancel())
 
     tick(0.02, "解析字体与文字…")
-
-    # ---- 字体
-    fid = params.get("font_id") or "msyh.ttc#0"
-    finfo = font_by_id(fid)
-    if finfo is None and params.get("font_path"):
-        finfo = {"id": fid, "name": fid, "path": params["font_path"], "index": int(params.get("font_index", 0))}
-    if finfo is None:
-        res.issues.append(Issue("error", "font_missing", f"未找到字体：{fid}", hint="请在“文字字体”卡片中选择其它字体或导入 TTF/OTF 字体。"))
-        res.ok = False
-        res.stats = {"ms": (time.perf_counter() - t0) * 1000}
-        return res
-    try:
-        face = get_face(finfo["path"], int(finfo.get("index", 0)))
-    except Exception as exc:
-        res.issues.append(Issue("error", "font_load", f"字体加载失败：{exc}", hint="请更换字体文件。"))
-        res.ok = False
-        return res
-
-    text = str(params.get("text", "")).strip()
-    if not text:
-        res.issues.append(Issue("error", "text_empty", "请输入要建模的文字。", hint="在“文字字体”卡片中输入文字，例如：羽电、OPEN、欢迎光临。"))
-        res.ok = False
-        res.stats = {"ms": (time.perf_counter() - t0) * 1000}
-        return res
-
+    imp_path = str(params.get("import_outline") or "").strip()
+    imp_scale = float(params.get("import_outline_scale", 1.0) or 1.0)
     height = float(params.get("height", 100.0))
     spacing = float(params.get("letter_spacing", 10.0))
     line_spacing = float(params.get("line_spacing", 1.25))
     align = params.get("align", "center")
     curve_tol = float(params.get("curve_tol", 0.03))
+    placed = []
+    missing = []
+    finfo = {"name": "图纸"}
+    face = None
+    if imp_path:
+        # ---- 图纸导入自动生成：读取 DXF 闭合轮廓作为字形部件
+        try:
+            from .dxf_import import load_outline_parts
+            placed = load_outline_parts(imp_path, scale=imp_scale, single=True)
+        except Exception as exc:
+            res.issues.append(Issue("error", "outline_import_fail", f"DXF 图纸导入失败：{exc}",
+                                    hint="请确认文件为有效的 DXF 图纸且包含闭合轮廓（可尝试在 CAD / CorelDRAW 中重新导出 DXF）。"))
+            res.ok = False
+            res.stats = {"ms": (time.perf_counter() - t0) * 1000}
+            return res
+        if not placed:
+            res.issues.append(Issue("error", "outline_empty", "DXF 图纸中没有有效轮廓。", hint="请检查图纸中是否包含闭合曲线。"))
+            res.ok = False
+            res.stats = {"ms": (time.perf_counter() - t0) * 1000}
+            return res
+        res.issues.append(Issue("info", "outline_import",
+                                f"已启用图纸导入：{params.get('import_outline_name') or os.path.basename(imp_path)}（整张图纸轮廓作为整体生成，缩放 {imp_scale:.2f}×，1 DXF 单位 = 1 mm）。"))
+    else:
+        # ---- 字体
+        fid = params.get("font_id") or "msyh.ttc#0"
+        finfo = font_by_id(fid)
+        if finfo is None and params.get("font_path"):
+            finfo = {"id": fid, "name": fid, "path": params["font_path"], "index": int(params.get("font_index", 0))}
+        if finfo is None:
+            res.issues.append(Issue("error", "font_missing", f"未找到字体：{fid}", hint="请在“文字字体”卡片中选择其它字体或导入 TTF/OTF 字体。"))
+            res.ok = False
+            res.stats = {"ms": (time.perf_counter() - t0) * 1000}
+            return res
+        try:
+            face = get_face(finfo["path"], int(finfo.get("index", 0)))
+        except Exception as exc:
+            res.issues.append(Issue("error", "font_load", f"字体加载失败：{exc}", hint="请更换字体文件。"))
+            res.ok = False
+            return res
 
-    try:
-        entries, missing = glyph_entries(face, text, height, curve_tol)
-    except Exception as exc:
-        res.issues.append(Issue("error", "glyph_fail", f"字形轮廓解析失败：{exc}", hint="请更换字体或简化文字。"))
-        res.ok = False
-        return res
-    if missing:
-        res.issues.append(Issue("warning", "glyph_missing",
-                                f"字体“{finfo['name']}”缺少字符：{'、'.join(missing)}，已跳过。",
-                                hint="请更换包含这些字符的字体（推荐微软雅黑 / 黑体）。"))
+        text = str(params.get("text", "")).strip()
+        if not text:
+            res.issues.append(Issue("error", "text_empty", "请输入要建模的文字。", hint="在“文字字体”卡片中输入文字，例如：羽电、OPEN、欢迎光临。"))
+            res.ok = False
+            res.stats = {"ms": (time.perf_counter() - t0) * 1000}
+            return res
 
-    placed, _rows = layout_letters(entries, spacing, line_spacing, align)
+        try:
+            entries, missing = glyph_entries(face, text, height, curve_tol)
+        except Exception as exc:
+            res.issues.append(Issue("error", "glyph_fail", f"字形轮廓解析失败：{exc}", hint="请更换字体或简化文字。"))
+            res.ok = False
+            return res
+        if missing:
+            res.issues.append(Issue("warning", "glyph_missing",
+                                    f"字体“{finfo['name']}”缺少字符：{'、'.join(missing)}，已跳过。",
+                                    hint="请更换包含这些字符的字体（推荐微软雅黑 / 黑体）。"))
+        placed, _rows = layout_letters(entries, spacing, line_spacing, align)
+
     if params.get("scale", 1.0) != 1.0:
         from shapely import affinity
         s = float(params["scale"])
