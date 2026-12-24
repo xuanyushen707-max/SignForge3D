@@ -8,8 +8,8 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QRectF, QPointF
-from PySide6.QtGui import (QPainter, QPainterPath, QLinearGradient, QRadialGradient, QColor, QPen, QBrush)
+from PySide6.QtCore import Qt, QRectF, QPointF, QEvent
+from PySide6.QtGui import (QPainter, QPainterPath, QLinearGradient, QRadialGradient, QColor, QPen, QBrush, QRegion)
 from PySide6.QtWidgets import QWidget
 
 from . import theme as th
@@ -285,18 +285,104 @@ class GlassPanel(QWidget):
         p.end()
 
 
-class GlassFrame(QWidget):
-    """视口外框：圆角液态玻璃边框容器（内部放 3D 视口）。"""
+class _ViewportBezel(QWidget):
+    """视口内框高光描边（覆盖在视口之上、透明不挡鼠标），让圆角屏幕与玻璃框衔接自然。"""
 
-    def __init__(self, parent=None, radius: float = 22.0, margin: float = 2.0):
+    def __init__(self, frame):
+        super().__init__(frame)
+        self._frame = frame
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+    def paintEvent(self, e):
+        f = self._frame
+        t = f._clip_target
+        if t is None:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        th_ = th.theme()
+        r = QRectF(t.x() + 0.8, t.y() + 0.8, max(1.0, t.width() - 1.6), max(1.0, t.height() - 1.6))
+        rad = min(f._inner_radius, r.width() / 2.0, r.height() / 2.0)
+        g = QLinearGradient(r.topLeft(), r.bottomRight())
+        if th_.dark:
+            g.setColorAt(0.0, QColor(255, 255, 255, 120))
+            g.setColorAt(0.42, QColor(205, 228, 255, 44))
+            g.setColorAt(1.0, QColor(255, 255, 255, 24))
+        else:
+            g.setColorAt(0.0, QColor(255, 255, 255, 235))
+            g.setColorAt(0.5, QColor(255, 255, 255, 125))
+            g.setColorAt(1.0, QColor(105, 136, 178, 132))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QBrush(g), 1.5))
+        p.drawRoundedRect(r, rad, rad)
+        p.setPen(QPen(QColor(0, 0, 0, 48 if th_.dark else 26), 1.0))
+        p.drawRoundedRect(r.adjusted(-1.0, -1.0, 1.0, 1.0), rad + 1.0, rad + 1.0)
+        p.end()
+
+
+class GlassFrame(QWidget):
+    """视口外框：圆角液态玻璃边框容器（内部放 3D 视口，自动圆角裁切 + 玻璃内框描边）。
+
+    视口通过 set_clip_target() 注册后：
+      * 按圆角路径 setMask，四角不再以直角“刺”出玻璃圆角；
+      * 外框绘制玻璃包边 + 内框底衬，上方叠加 1.5px 抗锯齿高光内框线，形成「玻璃包边 + 圆角屏幕」层次。
+    """
+
+    def __init__(self, parent=None, radius: float = 24.0, margin: float = 2.0, inner_radius: float = 16.0):
         super().__init__(parent)
         self._g_radius = radius
         self._g_margin = margin
+        self._inner_radius = inner_radius
+        self._clip_target = None
+        self._bezel = None
+
+    def set_clip_target(self, w):
+        self._clip_target = w
+        w.installEventFilter(self)
+        self._bezel = _ViewportBezel(self)
+        self._bezel.raise_()
+        self._sync_clip()
+
+    def _sync_clip(self):
+        t = self._clip_target
+        if t is None:
+            return
+        if t.width() > 2 and t.height() > 2:
+            rad = min(self._inner_radius, t.width() / 2.0, t.height() / 2.0)
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(0, 0, t.width(), t.height()), rad, rad)
+            try:
+                t.setMask(QRegion(path.toFillPolygon().toPolygon()))
+            except Exception:
+                pass
+        if self._bezel is not None:
+            self._bezel.setGeometry(self.rect())
+            self._bezel.raise_()
+            self._bezel.update()
+
+    def eventFilter(self, obj, ev):
+        if obj is self._clip_target and ev.type() in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.Show):
+            self._sync_clip()
+        return super().eventFilter(obj, ev)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._sync_clip()
 
     def paintEvent(self, e):
+        th_ = th.theme()
         p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         paint_glass(p, QRectF(self._g_margin, self._g_margin,
                               max(1.0, self.width() - 2 * self._g_margin),
                               max(1.0, self.height() - 2 * self._g_margin)),
-                    self._g_radius, th.theme(), tone="panel")
+                    self._g_radius, th_, tone="panel")
+        t = self._clip_target
+        if t is not None and t.width() > 2:
+            r = QRectF(t.x() - 1.0, t.y() - 1.0, t.width() + 2.0, t.height() + 2.0)
+            rad = self._inner_radius + 1.0
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(0, 0, 0, 46 if th_.dark else 24))
+            p.drawRoundedRect(r, rad, rad)
         p.end()

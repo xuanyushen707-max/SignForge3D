@@ -940,6 +940,12 @@ check("建模页玻璃组件齐全（对象树 / 参数面板 / 视口外框 / �
       and all(hasattr(getattr(win, "page_" + nm), "vp_frame") for nm in ("solid", "signs", "classplate", "box")))
 check("玻璃材质工具可独立绘制（paint_glass / AmbientWidget / GlassPanel / GlassFrame）",
       all(hasattr(_glass, n) for n in ("paint_glass", "paint_ambient", "AmbientWidget", "GlassPanel", "GlassFrame")))
+_vp_m = win.page_modeling.viewport.mask()
+check("3D 视口按圆角路径裁切并嵌入玻璃框（不再直角刺出）",
+      (not _vp_m.isEmpty()) and win.page_modeling.vp_frame._clip_target is win.page_modeling.viewport
+      and win.page_modeling.vp_frame._bezel is not None
+      and all(getattr(win, "page_" + nm).vp_frame._clip_target is getattr(win, "page_" + nm).viewport for nm in ("solid", "signs", "classplate", "box")),
+      f"mask_empty={_vp_m.isEmpty()}")
 # 5) 输入框文字对齐跟随（修复“输入文字老是靠左”）
 st.new_document("letters"); res = wait_build(20000)
 _le = win.page_modeling.panel.text_edit
