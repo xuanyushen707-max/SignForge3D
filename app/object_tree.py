@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame
                                QApplication, QSizePolicy)
 
 from . import theme as th
+from . import glass
 from . import icons
 from .widgets import IconButton, _ColorPopup, show_toast
 
@@ -238,10 +239,19 @@ class ObjectTreePanel(QWidget):
 
     def _sync_theme(self):
         t = th.theme()
-        self.setStyleSheet(f"#objectTree {{ background: {t.bg2}; border-right: 1px solid {t.border}; }}"
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        self.setStyleSheet(f"#objectTree {{ background: transparent; border: none; }}"
                            f"#treeTitle {{ color: {t.text}; background: transparent; }}"
                            f"#treeCount {{ color: {t.text_mute}; background: transparent; }}"
-                           f"#treeLine {{ background: {t.border}; }}")
+                           f"#treeLine {{ background: {th.rgba(t.border_strong, 0.6)}; }}")
+        self.update()
+
+    def paintEvent(self, e):
+        t = th.theme()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        glass.paint_glass(p, QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0), 20.0, t, tone="panel")
+        p.end()
 
     def _show_all(self):
         self.state.set_visible_ids(list(self.state.hidden), False)

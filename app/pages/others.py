@@ -21,12 +21,19 @@ from core.project import APP_VERSION
 
 
 def page_qss(t: th.Theme) -> str:
-    return (f"#pageRoot {{ background: {t.bg0}; }}"
-            f"#pageTitle {{ color: {t.text}; font-size: 20px; font-weight: 600; background: transparent; }}"
+    dark = t.dark
+    card_bg = th.rgba("#FFFFFF", 0.075) if dark else th.rgba("#FFFFFF", 0.64)
+    card_bd = th.rgba("#FFFFFF", 0.16) if dark else th.rgba("#FFFFFF", 0.94)
+    row_bg = th.rgba("#FFFFFF", 0.055) if dark else th.rgba("#FFFFFF", 0.52)
+    row_hover = th.rgba("#FFFFFF", 0.10) if dark else th.rgba("#FFFFFF", 0.80)
+    row_bd = th.rgba("#FFFFFF", 0.13) if dark else th.rgba("#5F7C9E", 0.26)
+    sub_bg = th.rgba("#FFFFFF", 0.045) if dark else th.rgba("#FFFFFF", 0.42)
+    return (f"#pageRoot {{ background: transparent; }}"
+            f"#pageTitle {{ color: {t.text}; font-size: 22px; font-weight: 700; background: transparent; }}"
             f"#pageSub {{ color: {t.text_dim}; font-size: 12px; background: transparent; }}"
-            f"#cardFrame {{ background: {t.card}; border: 1px solid {t.border}; border-radius: 10px; }}"
-            f"#rowFrame {{ background: {t.field}; border: 1px solid {t.border}; border-radius: 8px; }}"
-            f"#rowFrame:hover {{ background: {t.card_hover}; }}"
+            f"#cardFrame {{ background: {card_bg}; border: 1px solid {card_bd}; border-radius: 18px; }}"
+            f"#rowFrame {{ background: {row_bg}; border: 1px solid {row_bd}; border-radius: 12px; }}"
+            f"#rowFrame:hover {{ background: {row_hover}; }}"
             f"#sectionTitle {{ color: {t.text}; font-size: 14px; font-weight: 600; background: transparent; }}"
             f"#fieldLabel {{ color: {t.text_dim}; font-size: 12px; background: transparent; }}"
             f"#muted {{ color: {t.text_mute}; font-size: 11px; background: transparent; }}"
@@ -246,7 +253,7 @@ class PrintersPage(_Page):
             pid = p.get("id")
             sel = pid == self._selected_id
             row = QFrame(); row.setObjectName("rowFrame"); row.setFixedHeight(68)
-            row.setStyleSheet(f"#rowFrame {{ background: {t.accent_soft if sel else t.field}; border: 1px solid {t.accent if sel else t.border}; border-radius: 8px; }}")
+            row.setStyleSheet(f"#rowFrame {{ background: {th.rgba(t.accent, 0.24 if t.dark else 0.15) if sel else (th.rgba('#FFFFFF', 0.055) if t.dark else th.rgba('#FFFFFF', 0.52))}; border: 1px solid {t.accent if sel else (th.rgba('#FFFFFF', 0.13) if t.dark else th.rgba('#5F7C9E', 0.26))}; border-radius: 12px; }}")
             row.setCursor(Qt.CursorShape.PointingHandCursor)
             hl = QHBoxLayout(row); hl.setContentsMargins(12, 8, 10, 8); hl.setSpacing(8)
             col = QVBoxLayout(); col.setContentsMargins(0, 0, 0, 0); col.setSpacing(2)
@@ -395,7 +402,7 @@ class MaterialsPage(_Page):
             mid = m.get("id")
             sel = mid == self._sel_id
             c = QFrame(); c.setObjectName("cardFrame"); c.setFixedHeight(74); c.setMinimumWidth(230)
-            c.setStyleSheet(f"#cardFrame {{ background: {t.card}; border: 1.6px solid {t.accent if sel else t.border}; border-radius: 10px; }}")
+            c.setStyleSheet(f"#cardFrame {{ background: {th.rgba(t.accent, 0.20 if t.dark else 0.12) if sel else (th.rgba('#FFFFFF', 0.065) if t.dark else th.rgba('#FFFFFF', 0.62))}; border: 1.6px solid {t.accent if sel else (th.rgba('#FFFFFF', 0.16) if t.dark else th.rgba('#FFFFFF', 0.94))}; border-radius: 18px; }}")
             c.setCursor(Qt.CursorShape.PointingHandCursor)
             hl = QHBoxLayout(c); hl.setContentsMargins(12, 10, 12, 10); hl.setSpacing(10)
             sw = _SwatchCircle(m.get("color", "#2F7BFF"), m.get("translucent", False), c)

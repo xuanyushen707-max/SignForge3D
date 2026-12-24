@@ -20,3 +20,7 @@ _*.txt
 Thumbs.db
 Desktop.ini
 *.log
+
+# 宣传片素材与截图工作目录
+promo/
+_shots/

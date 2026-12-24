@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from .mesh import Mesh, check_watertight
+from .mesh import Mesh, check_watertight, mesh_signed_volume
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
@@ -328,28 +328,81 @@ def write_binary_stl(path: str, mesh: Mesh, name: str = "part") -> None:
         f.write(rec.tobytes())
 
 
+def estimate_material(result, density: float = 1.24, diameter: float = 1.75) -> dict:
+    """按模型体积估算打印耗材（默认按 PLA 1.24 g/cm³、1.75 mm 线材；不含支撑、裙边与损耗）。"""
+    import math
+    area_mm2 = math.pi * (diameter / 2.0) ** 2
+    items = []
+    tot_v = tot_w = tot_l = 0.0
+    for p in result.parts:
+        if not p.printable or p.mesh is None or p.mesh.is_empty:
+            continue
+        vol_mm3 = abs(float(mesh_signed_volume(p.mesh)))
+        v_cm3 = vol_mm3 / 1000.0
+        w_g = v_cm3 * density
+        l_m = (vol_mm3 / area_mm2 / 1000.0) if area_mm2 > 0 else 0.0
+        items.append({"id": p.id, "name": p.name, "color": p.color, "volume_cm3": round(v_cm3, 3),
+                      "weight_g": round(w_g, 2), "filament_m": round(l_m, 3)})
+        tot_v += v_cm3; tot_w += w_g; tot_l += l_m
+    return {"material": "PLA", "density_g_cm3": density, "filament_diameter_mm": diameter,
+            "parts_count": len(items), "total_volume_cm3": round(tot_v, 3),
+            "total_weight_g": round(tot_w, 2), "total_filament_m": round(tot_l, 3), "parts": items}
+
+
+def make_zip_bundle(out_dir: str, base_name: str, files: list[str]) -> str:
+    """把本次导出的全部文件打包为一个 ZIP（相对 out_dir 保留子目录结构），返回 ZIP 路径。"""
+    out_abs = os.path.abspath(out_dir)
+    zp = os.path.join(out_abs, f"{base_name}_导出包.zip")
+    with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for f in files:
+            fa = os.path.abspath(f)
+            if not os.path.isfile(fa) or fa == os.path.abspath(zp):
+                continue
+            try:
+                arc = os.path.relpath(fa, out_abs).replace("\\", "/")
+            except ValueError:
+                arc = os.path.basename(fa)
+            if arc.startswith(".."):
+                arc = os.path.basename(fa)
+            zf.write(fa, arc)
+    with zipfile.ZipFile(zp, "r") as zf:
+        if zf.testzip() is not None:
+            raise IOError("ZIP 校验失败")
+    return zp
+
+
 def write_manifest(path: str, doc: dict, result, fmt: str = "json") -> None:
+    est = estimate_material(result)
+    est_map = {it["id"]: it for it in est["parts"]}
     parts = []
     for p in result.parts:
+        e = est_map.get(p.id, {})
         parts.append({
             "id": p.id, "name": p.name, "kind": p.kind, "letter": p.letter,
             "color": p.color, "printable": bool(p.printable), "reference_only": not bool(p.printable),
             "translucent_preview": bool(p.translucent), "triangles": p.mesh.tri_count,
             "watertight": bool(p.watertight),
+            "volume_cm3": e.get("volume_cm3"), "weight_g": e.get("weight_g"), "filament_m": e.get("filament_m"),
         })
     data = {"format": "SignForge 3D manifest", "project": doc.get("name"), "kind": doc.get("kind"),
             "exported": time.strftime("%Y-%m-%d %H:%M:%S"), "unit": "millimeter",
             "size_mm": list(result.size), "parameters": doc.get("params"), "parts": parts,
+            "estimate": {k: v for k, v in est.items() if k != "parts"},
+            "estimates": est["parts"],
             "issues": [i.to_dict() for i in result.issues]}
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     if fmt == "csv":
         with open(path, "w", encoding="utf-8-sig", newline="") as f:
             w = csv.writer(f)
-            w.writerow(["零件ID", "名称", "类别", "所属字", "颜色HEX", "可打印", "参考实体", "三角面数", "水密"])
+            w.writerow(["零件ID", "名称", "类别", "所属字", "颜色HEX", "可打印", "参考实体", "三角面数", "水密",
+                        "体积cm3", "估重g(PLA)", "线材m(1.75mm)"])
             for p in parts:
                 w.writerow([p["id"], p["name"], p["kind"], p["letter"], p["color"],
                             "是" if p["printable"] else "否", "是" if p["reference_only"] else "否",
-                            p["triangles"], "是" if p["watertight"] else "否"])
+                            p["triangles"], "是" if p["watertight"] else "否",
+                            "" if p["volume_cm3"] is None else p["volume_cm3"],
+                            "" if p["weight_g"] is None else p["weight_g"],
+                            "" if p["filament_m"] is None else p["filament_m"]])
     else:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPlainTextEdit, QLineEdit, QFrame
+from PySide6.QtCore import Qt as _Qt
 
 from . import theme as th
 from .param_panels import _BasePanel
@@ -38,8 +39,10 @@ class SolidParamsPanel(_BasePanel):
 
     def _edit_qss(self):
         t = th.theme()
-        return (f"QPlainTextEdit {{ background: {t.field}; color: {t.text}; border: 1px solid {t.border}; border-radius: 7px; "
-                f"padding: 6px 8px; font-size: 13px; selection-background-color: {t.accent}; }} "
+        bg = th.rgba("#FFFFFF", 0.065 if t.dark else 0.78)
+        bd = th.rgba("#FFFFFF", 0.15 if t.dark else 0.35)
+        return (f"QPlainTextEdit {{ background: {bg}; color: {t.text}; border: 1px solid {bd}; border-radius: 12px; "
+                f"padding: 7px 9px; font-size: 13px; selection-background-color: {t.accent}; }} "
                 f"QPlainTextEdit:focus {{ border: 1px solid {t.accent}; }}")
 
     def _build_cards(self):
@@ -50,13 +53,13 @@ class SolidParamsPanel(_BasePanel):
         ed.setFont(th.font(13)); ed.setPlainText(st.params.get("text", "")); ed.setStyleSheet(self._edit_qss())
         ed.textChanged.connect(self._on_text_changed)
         self._controls["text"] = ed
+        self.text_edit = ed
         card.add_widget(ed)
         self.font_combo = FluentComboBox([], card)
+        self.font_combo.setMinimumWidth(170)
         card.add_widget(make_field_row("字体", self.font_combo, "也可在左侧“艺术字体”字库中点击预览卡片切换", parent=card))
         self.font_combo.currentIndexChanged.connect(self._on_font_changed)
         self._reload_fonts()
-        seg = SegmentControl([("True", "按字体步进（连笔衔接）"), ("False", "按外框等距（分字独立）")], str(bool(st.params.get("use_advance", True))), card)
-        seg.setObjectName("seg_adv")
         self._adv_seg = SegmentControl([("1", "按字体步进（连笔衔接）"), ("0", "按外框等距（分字独立）")],
                                        "1" if st.params.get("use_advance", True) else "0", card)
         self._adv_seg.changed.connect(lambda k: (not self._syncing) and st.set_param("use_advance", k == "1", "切换排版方式", debounce=20))
@@ -72,6 +75,13 @@ class SolidParamsPanel(_BasePanel):
         seg_al.changed.connect(lambda k: (not self._syncing) and st.set_param("align", k, "修改对齐方式", debounce=30))
         self._controls["align"] = seg_al
         card.add_widget(seg_al)
+        # ---- 弧形排版（上拱 / 下拱）
+        self.bind_toggle(card, "arc_enabled", "弧形排版", "每个字沿圆弧旋转排布（上拱 / 下拱），适合拱形门头与招牌；每行文字独立成弧")
+        self.bind_slider(card, "arc_radius", "弧形半径", 80, 2000, 10, 0, "mm", "半径越小弧度越弯；建议不小于该行文字总宽的一半")
+        seg_arc = SegmentControl([("up", "上拱（中间高）"), ("down", "下拱（中间低）")], st.params.get("arc_dir", "up"), card)
+        seg_arc.changed.connect(lambda k: (not self._syncing) and st.set_param("arc_dir", k, "切换弧形方向", debounce=20))
+        self._controls["arc_dir"] = seg_arc
+        card.add_widget(seg_arc)
         # ---- 图纸导入自动生成（DXF）
         row_o = QWidget(card); ol = QHBoxLayout(row_o); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(6)
         self.btn_outline = FluentButton("导入 DXF 图纸自动生成…", "secondary", "import", row_o, height=30)
@@ -97,23 +107,25 @@ class SolidParamsPanel(_BasePanel):
         tip.setWordWrap(True); tip.setFont(th.font(11)); self._hint(tip)
         card.add_widget(tip)
 
-        # ---------- 字体倒角 ----------
-        card = self.add_card("bevel", "字体倒角（边缘斜切 / 圆角）", "face")
+        # ---------- 字体倒角（圆滑过渡 · 打印友好） ----------
+        card = self.add_card("bevel", "字体倒角（圆滑过渡 · 打印友好）", "face")
         self.bind_toggle(card, "bevel_enabled", "启用字体倒角",
-                         "对立体字边缘做倒角处理：去掉锋利直角，手感圆润、打印更耐磕碰、观感更精致")
-        self.bind_slider(card, "bevel_size", "倒角大小", 0.2, 3.0, 0.1, 1, "mm", "沿边缘削去的宽度（直线斜切时倒角高度等于该值）")
-        seg_prof = SegmentControl([("chamfer", "直线斜切"), ("round", "圆弧过渡")], st.params.get("bevel_profile", "chamfer"), card)
+                         "对立体字边缘做圆滑倒角：去掉锋利直角，边缘过渡连续、手感圆润、打印更耐磕碰")
+        self.bind_slider(card, "bevel_size", "倒角大小", 0.2, 5.0, 0.1, 1, "mm", "沿边缘削去的宽度；圆弧 / S 形的圆弧半径≈该值，越大过渡越平缓（建议 0.8–2.5 mm）")
+        seg_prof = SegmentControl([("chamfer", "直线斜切"), ("round", "圆弧过渡"), ("soft", "S 形柔弧")], st.params.get("bevel_profile", "soft"), card)
         seg_prof.changed.connect(lambda k: (not self._syncing) and st.set_param("bevel_profile", k, "切换倒角样式", debounce=30))
         self._controls["bevel_profile"] = seg_prof
-        card.add_widget(make_field_row("倒角样式", seg_prof, parent=card))
-        self.bind_slider(card, "bevel_segments", "倒角分段", 1, 8, 1, 0, "段", "圆弧过渡的曲面细分段数（建议 6–8，越大越圆润）；直线斜切为单段连续斜面，无需分段")
+        card.add_widget(seg_prof)
+        self.bind_toggle(card, "bevel_auto_segments", "自动平滑分段（推荐）",
+                         "按倒角大小以约 0.11 mm 弦长自动细分 6–24 段，弧面更圆滑；关闭后可在下方手动设置分段")
+        self.bevel_seg_slider = self.bind_slider(card, "bevel_segments", "倒角分段", 1, 24, 1, 0, "段", "手动分段数（关闭自动平滑分段后生效；建议 ≥ 12，越大越圆滑）")
         seg_wh = SegmentControl([("front", "正面"), ("back", "背面"), ("both", "双面")], st.params.get("bevel_where", "front"), card)
         seg_wh.changed.connect(lambda k: (not self._syncing) and st.set_param("bevel_where", k, "切换倒角位置", debounce=30))
         self._controls["bevel_where"] = seg_wh
-        card.add_widget(make_field_row("倒角位置", seg_wh, parent=card))
-        tip_bv = QLabel("真实连续倒角：直线斜切生成单段 45° 连续斜面，圆弧过渡生成连续圆弧曲面（非逐层阶梯内缩）；仅作用于立体字本体（透明底板与背面连接筋不受影响）。", card)
-        tip_bv.setWordWrap(True); tip_bv.setFont(th.font(11)); self._hint(tip_bv)
-        card.add_widget(tip_bv)
+        card.add_widget(seg_wh)
+        self.bevel_tip = QLabel("", card)
+        self.bevel_tip.setWordWrap(True); self.bevel_tip.setFont(th.font(11)); self._hint(self.bevel_tip)
+        card.add_widget(self.bevel_tip)
 
         # ---------- 透明底板与背面连接筋 ----------
         card = self.add_card("backing", "透明底板与背面连接筋", "face")
@@ -247,8 +259,47 @@ class SolidParamsPanel(_BasePanel):
     def _on_param_changed(self, path: str):
         if self.state.kind == "solid" and path == "font_id":
             self.sync()
+        if self.state.kind == "solid" and path == "align":
+            self._sync_text_align()
+        if self.state.kind == "solid" and path in ("bevel_enabled", "bevel_size", "bevel_profile", "bevel_segments", "bevel_auto_segments", "bevel_where"):
+            self._sync_bevel_dynamic()
         if self.state.kind == "solid" and path in ("import_outline", "import_outline_name"):
             self._sync_outline()
+
+    def _sync_bevel_dynamic(self):
+        """倒角卡片动态提示：推荐分段 / 打印层高建议 / 手动分段行显隐。"""
+        if self.state.kind != "solid" or not hasattr(self, "bevel_tip"):
+            return
+        from core.solid_engine import bevel_effective_segments, bevel_recommended_layer
+        p = self.state.params
+        en = bool(p.get("bevel_enabled", False))
+        prof = p.get("bevel_profile", "soft")
+        if prof not in ("chamfer", "round", "soft"):
+            prof = "soft"
+        size = max(0.1, float(p.get("bevel_size", 0.8)))
+        auto = bool(p.get("bevel_auto_segments", True))
+        manual = max(1, min(24, int(p.get("bevel_segments", 12))))
+        segs = bevel_effective_segments(size, manual, prof, auto)
+        rec = bevel_recommended_layer(size)
+        if hasattr(self, "bevel_seg_slider"):
+            self.bevel_seg_slider.setVisible((not auto) and prof != "chamfer")
+        names = {"chamfer": "直线斜切（单段 45° 连续斜面）", "round": "圆弧过渡（真实 1/4 圆弧曲面）",
+                 "soft": "S 形柔弧（五次平滑曲线，G2 曲率连续）"}
+        if not en:
+            txt = ("真实连续倒角（非逐层阶梯）：直线斜切 / 圆弧过渡 / S 形柔弧 三选一；圆弧与 S 形自动 6–24 段细分 + 解析平滑法线，"
+                   "任意带孔字形（D、B、@ 等）都能完整倒角；仅作用于立体字本体（透明底板与连接筋不受影响）。")
+        else:
+            seg_txt = "1 段" if prof == "chamfer" else f"{segs} 段{'（自动平滑分段）' if auto else '（手动分段）'}"
+            txt = (f"真实连续倒角（非逐层阶梯）：{names.get(prof, prof)} · {seg_txt} · 尺寸 {size:.1f} mm。\n"
+                   f"打印建议：层高 ≤ {rec:.2f} mm 并开启切片软件「可变层高 / 自适应层高」，曲面过渡细腻、基本看不到层纹；倒角越大过渡越圆润、手感越舒服。")
+        if self.bevel_tip.text() != txt:
+            self.bevel_tip.setText(txt)
+            self.bevel_tip.updateGeometry()
+            p_w = self.bevel_tip.parentWidget()
+            if p_w is not None:
+                p_w.updateGeometry()
+                if p_w.parentWidget() is not None:
+                    p_w.parentWidget().updateGeometry()
 
     def _on_import_outline(self):
         from PySide6.QtWidgets import QFileDialog
@@ -320,6 +371,8 @@ class SolidParamsPanel(_BasePanel):
             if self._adv_seg.current() != cur_adv:
                 self._adv_seg.setCurrent(cur_adv, emit=False)
             self._sync_outline()
+            self._sync_text_align()
+            self._sync_bevel_dynamic()
         finally:
             self._syncing = False
 
@@ -592,8 +645,10 @@ class BoxParamsPanel(_BasePanel):
 
     def _edit_qss(self):
         t = th.theme()
-        return (f"QPlainTextEdit {{ background: {t.field}; color: {t.text}; border: 1px solid {t.border}; border-radius: 7px; "
-                f"padding: 6px 8px; font-size: 13px; selection-background-color: {t.accent}; }} "
+        bg = th.rgba("#FFFFFF", 0.065 if t.dark else 0.78)
+        bd = th.rgba("#FFFFFF", 0.15 if t.dark else 0.35)
+        return (f"QPlainTextEdit {{ background: {bg}; color: {t.text}; border: 1px solid {bd}; border-radius: 12px; "
+                f"padding: 7px 9px; font-size: 13px; selection-background-color: {t.accent}; }} "
                 f"QPlainTextEdit:focus {{ border: 1px solid {t.accent}; }}")
 
     def _hint(self, lbl):

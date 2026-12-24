@@ -1188,3 +1188,133 @@ def test_dxf_export_and_import_outline(tmp_path):
     assert not rb.ok and any(i.code == "outline_import_fail" for i in rb.errors)
     rl = build_letters({**default_letter_params(), "import_outline": str(tmp_path / "missing.dxf")}, pr)
     assert not rl.ok and any(i.code == "outline_import_fail" for i in rl.errors)
+
+
+def test_arc_layout_letters_and_solid():
+    """弧形排版：发光字上拱 / 下拱、立体字弧形，均水密且字形沿弧旋转。"""
+    from core.solid_engine import build_solid, default_solid_params
+    pr = _printer()
+    p = default_letter_params()
+    p.update({"text": "弧形招牌", "font_id": "msyhbd.ttc#0", "height": 80.0,
+              "arc_enabled": True, "arc_radius": 320.0, "arc_dir": "up"})
+    r = build_letters(p, pr)
+    assert r.ok and len(r.letters) == 4 and all(x.watertight for x in r.parts if x.printable)
+    ys = [l["y"] for l in r.letters]
+    assert ys[1] > ys[0] and ys[2] > ys[3] and ys[1] > ys[0] + 10.0, ys
+    rd = build_letters({**p, "arc_dir": "down"}, pr)
+    assert rd.ok and all(x.watertight for x in rd.parts if x.printable)
+    yd = [l["y"] for l in rd.letters]
+    assert yd[1] < yd[0] and yd[2] < yd[3], yd
+    # 关闭弧形时保持水平排布
+    r0 = build_letters({**p, "arc_enabled": False}, pr)
+    assert r0.ok and abs(r0.letters[0]["y"] - r0.letters[1]["y"]) < 1e-6
+    # 立体字弧形
+    s = default_solid_params()
+    s.update({"text": "Dream", "arc_enabled": True, "arc_radius": 260.0, "arc_dir": "up", "height": 70.0})
+    rs = build_solid(s, pr)
+    assert rs.ok and all(x.watertight for x in rs.parts) and rs.size[1] > 70.0
+    # 弧形半径过小也不会崩溃
+    rt = build_solid({**s, "arc_radius": 80.0}, pr)
+    assert rt.ok and all(x.watertight for x in rt.parts)
+
+
+def test_presets_save_apply_delete(tmp_path, monkeypatch):
+    """我的参数预设：保存 / 同名覆盖 / 按类型过滤 / 删除。"""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    from core import presets
+    rec = presets.add_preset("letters", "我的招牌", {"text": "测试", "height": 88.0, "wall": 2.0})
+    assert presets.presets_file().startswith(str(tmp_path)) and os.path.exists(presets.presets_file())
+    got = presets.list_presets("letters")
+    assert len(got) == 1 and got[0]["id"] == rec["id"] and got[0]["params"]["height"] == 88.0
+    rec2 = presets.add_preset("letters", "我的招牌", {"text": "覆盖", "height": 96.0})
+    assert rec2["id"] == rec["id"] and presets.get_preset(rec["id"])["params"]["height"] == 96.0
+    presets.add_preset("solid", "立体字预设", {"text": "Love"})
+    assert len(presets.list_presets()) == 2 and len(presets.list_presets("letters")) == 1
+    assert presets.delete_preset(rec["id"]) and presets.get_preset(rec["id"]) is None
+    assert not presets.delete_preset("nope")
+
+
+def test_export_zip_and_material_estimate(tmp_path):
+    """耗材估算写入清单（JSON/CSV）与 ZIP 导出包完整性。"""
+    import json as _json
+    import zipfile
+    from core.export3mf import estimate_material, make_zip_bundle
+    pr = _printer()
+    p = default_letter_params()
+    p.update({"text": "羽电", "font_id": "msyhbd.ttc#0", "height": 110.0})
+    r = build_letters(p, pr)
+    assert r.ok
+    est = estimate_material(r)
+    assert est["parts_count"] >= 2 and est["total_volume_cm3"] > 5 and est["total_weight_g"] > 10 and est["total_filament_m"] > 1
+    assert est["total_weight_g"] == pytest.approx(est["total_volume_cm3"] * 1.24, abs=0.5)
+    out = tmp_path / "zip_out"
+    rep = export_all(str(out), "羽电", {"name": "羽电", "kind": "letters", "params": p}, r, pr,
+                     {"assembly_3mf": True, "flat_3mf": False, "stl": True, "manifest": True})
+    zp = make_zip_bundle(str(out), "羽电", rep["files"])
+    assert os.path.basename(zp) == "羽电_导出包.zip"
+    with zipfile.ZipFile(zp) as z:
+        assert z.testzip() is None
+        names = z.namelist()
+        assert any(n.endswith(".3mf") for n in names) and any(n.endswith(".stl") for n in names)
+        assert any(n.endswith("颜色部件清单.json") for n in names) and any("/" in n for n in names)
+    m = _json.loads((out / "羽电_颜色部件清单.json").read_text(encoding="utf-8"))
+    assert m["estimate"]["total_weight_g"] == est["total_weight_g"] and m["estimate"]["material"] == "PLA"
+    assert all(("weight_g" in x and "volume_cm3" in x and "filament_m" in x) for x in m["parts"])
+    csv_txt = (out / "羽电_颜色部件清单.csv").read_text(encoding="utf-8-sig")
+    assert "估重g(PLA)" in csv_txt and "线材m(1.75mm)" in csv_txt
+
+
+def test_bevel_soft_g2_auto_segments_and_all_glyphs():
+    """v1.8 倒角升级：S 形柔弧（G2 连续）/ 圆弧自动平滑分段 / 任意带孔字形完整倒角 / 解析平滑法线 / 打印建议。"""
+    from shapely.geometry import box as _box
+    from core.solid_engine import (_extrude_beveled, build_solid, default_solid_params,
+                                   bevel_effective_segments, bevel_recommended_layer)
+    from core.mesh import check_watertight_any, mesh_signed_volume
+    assert bevel_effective_segments(1.2, 5, "chamfer", True) == 1
+    assert bevel_effective_segments(1.2, 5, "round", True) >= 16
+    assert bevel_effective_segments(1.2, 5, "soft", True) >= 12
+    assert bevel_effective_segments(1.2, 5, "round", False) == 5
+    assert bevel_effective_segments(0.2, 99, "round", False) == 24
+    assert bevel_recommended_layer(1.2) == 0.1 and bevel_recommended_layer(2.0) == 0.16 and bevel_recommended_layer(0.2) == 0.06
+    g = _box(0, 0, 40, 20)
+    plain = _extrude_beveled(g, 0, 10, 0, 1, "chamfer", "front")
+    ch = _extrude_beveled(g, 0, 10, 2.0, 1, "chamfer", "front")
+    rd = _extrude_beveled(g, 0, 10, 2.0, 8, "round", "front")
+    sf = _extrude_beveled(g, 0, 10, 2.0, 14, "soft", "front")
+    for m in (ch, rd, sf):
+        assert check_watertight_any(m)["watertight"]
+    vp, vc, vr, vs = (mesh_signed_volume(x) for x in (plain, ch, rd, sf))
+    assert vp > vs > vr > vc, (vp, vs, vr, vc)
+    zs = sorted(set(round(float(v), 3) for v in sf.positions[:, 2]))
+    assert len([z for z in zs if 8.0 < z < 10.0]) >= 11
+    top = sf.positions[np.abs(sf.positions[:, 2] - 10.0) < 1e-4]
+    assert top[:, 0].min() == pytest.approx(2.0, abs=0.02)
+    nrm = sf.normals.astype(float)
+    assert np.allclose(np.linalg.norm(nrm, axis=1), 1.0, atol=2e-3)
+    nz = nrm[:, 2]
+    assert float(np.mean((nz > 0.15) & (nz < 0.85))) > 0.15 and float(nz.max()) > 0.99 and float(nz.min()) <= 0.01
+    pr = _printer()
+    p = default_solid_params()
+    assert p["bevel_profile"] == "soft" and p["bevel_auto_segments"] is True
+    p.update({"text": "Dream", "bevel_enabled": True, "bevel_size": 1.2, "bevel_profile": "soft", "bevel_where": "front", "bold": 0.5})
+    r = build_solid(p, pr)
+    assert r.ok and len(r.parts) == 5 and all(x.watertight for x in r.parts)
+    be = r.stats["bevel"]
+    assert be["profile"] == "soft" and be["auto_segments"] is True and be["segments"] >= 12 and be["recommended_layer_mm"] == 0.1
+    for part in r.parts:
+        zc = set(round(float(v), 2) for v in part.mesh.positions[:, 2])
+        assert len(zc) >= 12, (part.name, len(zc))
+    assert any(i.code == "bevel_info" and "可变层高" in i.message and "层纹" in i.message for i in r.issues)
+    rr = build_solid({**p, "bevel_profile": "round"}, pr)
+    assert rr.ok and all(x.watertight for x in rr.parts) and rr.stats["bevel"]["segments"] >= 16
+    rb = build_solid({**p, "bevel_where": "both", "bevel_size": 1.0}, pr)
+    assert rb.ok and all(x.watertight for x in rb.parts)
+    # 含多孔与复杂中文：所有字形均应倒角（无直边回退）
+    pc = default_solid_params()
+    pc.update({"font_id": "msyhbd.ttc#0", "text": "B@8&欢迎光临", "height": 70.0, "bold": 0.4,
+               "bevel_enabled": True, "bevel_size": 1.0, "bevel_profile": "soft", "bevel_where": "front"})
+    rc = build_solid(pc, pr)
+    assert rc.ok and all(x.watertight for x in rc.parts)
+    for part in rc.parts:
+        zc = set(round(float(v), 2) for v in part.mesh.positions[:, 2])
+        assert len(zc) >= 8, (part.name, len(zc))

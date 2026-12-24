@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QSplitter, QLab
 
 from .. import theme as th
 from .. import icons
+from .. import glass
 from ..widgets import show_toast, ScrollPanel
 from ..param_panels import SignParamsPanel
 from ..viewport import Viewport
@@ -96,7 +97,7 @@ class SignPage(_ModelingBase):
         self.splitter.setHandleWidth(5)
         self.splitter.setChildrenCollapsible(False)
         # 左：模板库
-        self.left = QWidget(self.splitter)
+        self.left = glass.GlassPanel(self.splitter)
         self.left.setObjectName("tplPanel")
         self.left.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.left.setMinimumWidth(230)
@@ -125,8 +126,13 @@ class SignPage(_ModelingBase):
         # 中：视口
         self.center = QWidget(self.splitter)
         cl = QVBoxLayout(self.center); cl.setContentsMargins(0, 0, 0, 0)
-        self.viewport = Viewport(self.center, show_controls=True)
-        cl.addWidget(self.viewport)
+        self.vp_frame = glass.GlassFrame(self.center)
+        fl = QVBoxLayout(self.vp_frame)
+        fl.setContentsMargins(8, 8, 8, 8)
+        fl.setSpacing(0)
+        self.viewport = Viewport(self.vp_frame, show_controls=True)
+        fl.addWidget(self.viewport)
+        cl.addWidget(self.vp_frame)
         self.empty_hint = EmptyHint(self.viewport)
         self.viewport.installEventFilter(self)
         # 右：参数
@@ -170,8 +176,9 @@ class SignPage(_ModelingBase):
 
     def _sync_theme(self):
         t = th.theme()
-        self.left.setStyleSheet(f"#tplPanel {{ background: {t.bg2}; border-left: 1px solid {t.border}; }}"
-                                f"#tplTitle {{ color: {t.text}; background: transparent; }} #tplLine {{ background: {t.border}; }}")
+        self.left.setStyleSheet(f"#tplPanel {{ background: transparent; border: none; }}"
+                                f"#tplTitle {{ color: {t.text}; background: transparent; }} #tplLine {{ background: {th.rgba(t.border_strong, 0.55)}; }}")
+        self.left.update()
 
     def _on_template_card(self, key: str):
         if self.state.kind != "sign":

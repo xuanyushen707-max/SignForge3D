@@ -1,11 +1,12 @@
-"""Fluent Design 设计令牌（深色 / 浅色）与全局样式。
+"""Liquid Glass（液态玻璃）设计令牌（深色 / 浅色）与全局样式。
 
-说明：QFluentWidgets 采用 GPLv3（商业闭源需购买商业授权），本项目按任务要求
-使用 PySide6 原生控件自行实现 Fluent 视觉风格，未复制任何受限制的组件源码。
+说明：QFluentWidgets 采用 GPLv3（商业闭源需购买商业授权），本项目使用 PySide6 原生控件
+自行实现现代桌面视觉（Apple Liquid Glass 风格：半透明玻璃、高光描边、环境光斑），
+未复制任何受限制的组件源码。
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication
 
@@ -17,7 +18,7 @@ MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Microsoft YaHei UI"]
 class Theme:
     name: str
     dark: bool
-    bg0: str          # 窗口底色
+    bg0: str          # 窗口底色（兜底）
     bg1: str          # 导航栏 / 顶栏
     bg2: str          # 面板
     card: str
@@ -46,8 +47,15 @@ class Theme:
     bed_edge: str
     shadow: str
     overlay: str
-    # 派生辅助
-    accent_glow: str = ""
+    # ---- Liquid Glass 扩展令牌
+    accent_glow: str = "#2F7BFF"
+    orb1: str = "#2F7BFF"
+    orb2: str = "#7C5CFF"
+    orb3: str = "#22C7E8"
+    orb4: str = "#FFB36B"
+    ambient_top: str = "#050912"
+    ambient_mid: str = "#0B1426"
+    ambient_bot: str = "#04060C"
 
     def c(self, key: str, alpha: float | None = None) -> QColor:
         col = QColor(getattr(self, key))
@@ -66,34 +74,38 @@ class Theme:
 
 DARK = Theme(
     name="dark", dark=True,
-    bg0="#121316", bg1="#181A1E", bg2="#1D2024",
-    card="#25282D", card_hover="#2C3037", card_press="#333840",
-    field="#1A1D21", field_hover="#20242A",
-    border="#343941", border_strong="#454C56",
-    text="#F2F4F7", text_dim="#A9B1BC", text_mute="#737C89",
-    accent="#2F7BFF", accent_hover="#4C8FFF", accent_press="#2463D8", accent_soft="#1E3557",
+    bg0="#070B14", bg1="#0A111F", bg2="#0F1829",
+    card="#131C2E", card_hover="#1A2740", card_press="#213154",
+    field="#0B1322", field_hover="#111C30",
+    border="#26365A", border_strong="#3B527E",
+    text="#F3F7FE", text_dim="#A9BAD6", text_mute="#6E84A6",
+    accent="#2F7BFF", accent_hover="#4C93FF", accent_press="#1F63DB", accent_soft="#1B3A6E",
     on_accent="#FFFFFF",
-    success="#36C97E", warning="#F5A524", error="#F25853", info="#56AEFF",
-    view_top="#262B33", view_bottom="#101215",
-    grid="#39424E", bed="#2A323D", bed_edge="#4A5666",
-    shadow="#000000", overlay="#1B1E23",
+    success="#3DD68C", warning="#FFB020", error="#FF5A5F", info="#5AB8FF",
+    view_top="#161F32", view_bottom="#070B13",
+    grid="#2E3E5A", bed="#1D2940", bed_edge="#3B5076",
+    shadow="#000000", overlay="#0E1626",
     accent_glow="#2F7BFF",
+    orb1="#2F7BFF", orb2="#7C5CFF", orb3="#22C7E8", orb4="#FFAE60",
+    ambient_top="#050912", ambient_mid="#0B1426", ambient_bot="#04060C",
 )
 
 LIGHT = Theme(
     name="light", dark=False,
-    bg0="#EEF1F5", bg1="#F7F8FA", bg2="#FFFFFF",
-    card="#FFFFFF", card_hover="#F2F5F9", card_press="#E8ECF2",
-    field="#FFFFFF", field_hover="#F7F9FC",
-    border="#D8DDE5", border_strong="#BFC7D3",
-    text="#1B1E23", text_dim="#596372", text_mute="#8A94A3",
-    accent="#1F6FEB", accent_hover="#3B82F6", accent_press="#1A5BD0", accent_soft="#DCE8FB",
+    bg0="#E9F0FA", bg1="#F2F6FD", bg2="#F7FAFF",
+    card="#FFFFFF", card_hover="#EEF4FD", card_press="#E2EBF8",
+    field="#FFFFFF", field_hover="#F2F7FE",
+    border="#D2DEEE", border_strong="#ADC0D8",
+    text="#132038", text_dim="#4B5D7A", text_mute="#7F90A8",
+    accent="#0A84FF", accent_hover="#339CFF", accent_press="#0067D6", accent_soft="#D7EBFF",
     on_accent="#FFFFFF",
-    success="#1FA463", warning="#D98A0B", error="#D93B36", info="#1F78D1",
-    view_top="#E8EDF4", view_bottom="#C9D3E1",
-    grid="#B2BECD", bed="#DAE1EC", bed_edge="#9FAEC2",
-    shadow="#7C8798", overlay="#FFFFFF",
-    accent_glow="#1F6FEB",
+    success="#1FAE64", warning="#E8930C", error="#E5484D", info="#1A84E8",
+    view_top="#DCE7F5", view_bottom="#B4C6DE",
+    grid="#A9BCD4", bed="#D3DFEE", bed_edge="#96ACC8",
+    shadow="#5A708F", overlay="#FFFFFF",
+    accent_glow="#0A84FF",
+    orb1="#6EA8FF", orb2="#B49BFF", orb3="#6FD8F0", orb4="#FFC08F",
+    ambient_top="#F2F7FF", ambient_mid="#E6EEFB", ambient_bot="#DCE8F8",
 )
 
 _current = DARK
@@ -110,6 +122,12 @@ def c(key: str, alpha: float | None = None) -> QColor:
 
 def theme_mode() -> str:
     return _mode
+
+
+def rgba(hex_or_color, alpha: float) -> str:
+    """把颜色令牌转成 QSS 可用的 rgba(...) 字符串。"""
+    col = QColor(hex_or_color) if isinstance(hex_or_color, str) else QColor(hex_or_color)
+    return f"rgba({col.red()}, {col.green()}, {col.blue()}, {max(0.0, min(1.0, float(alpha))):.3f})"
 
 
 def build_palette(t: Theme) -> QPalette:
@@ -181,71 +199,80 @@ def normalize_hex(s: str, fallback: str = "#2F7BFF") -> str:
 
 
 def build_qss(t: Theme) -> str:
+    dark = t.dark
+    field_bg = rgba("#FFFFFF", 0.065) if dark else rgba("#FFFFFF", 0.78)
+    field_bd = rgba("#FFFFFF", 0.15) if dark else rgba("#7E97B8", 0.30)
+    field_bg_f = rgba("#FFFFFF", 0.10) if dark else rgba("#FFFFFF", 0.94)
+    menu_bg = t.card
+    hover_bg = rgba("#FFFFFF", 0.09) if dark else rgba("#0A84FF", 0.09)
+    scroll_h = rgba("#CBDDFA", 0.26) if dark else rgba("#5D7798", 0.30)
+    scroll_hh = rgba("#DCE9FC", 0.44) if dark else rgba("#405A7E", 0.50)
+    dlg_bg = t.bg1
     return f"""
 * {{ outline: none; }}
 QToolTip {{
     background-color: {t.card};
     color: {t.text};
-    border: 1px solid {t.border};
-    border-radius: 6px;
-    padding: 5px 9px;
+    border: 1px solid {rgba(t.border_strong, 0.9)};
+    border-radius: 10px;
+    padding: 6px 10px;
     font-size: 12px;
 }}
 QScrollArea {{ background: transparent; border: none; }}
-QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px 2px 2px 0; }}
-QScrollBar::handle:vertical {{ background: {t.border_strong}; border-radius: 3px; min-height: 36px; margin: 0 2px; }}
-QScrollBar::handle:vertical:hover {{ background: {t.text_mute}; }}
+QScrollBar:vertical {{ background: transparent; width: 9px; margin: 2px 2px 2px 0; }}
+QScrollBar::handle:vertical {{ background: {scroll_h}; border-radius: 4px; min-height: 36px; margin: 0 2px; }}
+QScrollBar::handle:vertical:hover {{ background: {scroll_hh}; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; background: transparent; }}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
-QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 0 2px 2px 2px; }}
-QScrollBar::handle:horizontal {{ background: {t.border_strong}; border-radius: 3px; min-width: 36px; margin: 2px 0; }}
-QScrollBar::handle:horizontal:hover {{ background: {t.text_mute}; }}
+QScrollBar:horizontal {{ background: transparent; height: 9px; margin: 0 2px 2px 2px; }}
+QScrollBar::handle:horizontal {{ background: {scroll_h}; border-radius: 4px; min-width: 36px; margin: 2px 0; }}
+QScrollBar::handle:horizontal:hover {{ background: {scroll_hh}; }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; background: transparent; }}
 QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
 QComboBox QAbstractItemView {{
     background-color: {t.card};
     color: {t.text};
     border: 1px solid {t.border_strong};
-    border-radius: 8px;
-    padding: 4px;
-    selection-background-color: {t.accent_soft};
+    border-radius: 12px;
+    padding: 6px;
+    selection-background-color: {rgba(t.accent, 0.30)};
     selection-color: {t.text};
     outline: none;
     font-size: 13px;
 }}
-QComboBox QAbstractItemView::item {{ padding: 6px 10px; border-radius: 5px; min-height: 24px; }}
+QComboBox QAbstractItemView::item {{ padding: 7px 10px; border-radius: 7px; min-height: 24px; }}
 QLineEdit {{
-    background: {t.field}; color: {t.text}; border: 1px solid {t.border};
-    border-radius: 6px; padding: 5px 8px; selection-background-color: {t.accent};
+    background: {field_bg}; color: {t.text}; border: 1px solid {field_bd};
+    border-radius: 10px; padding: 6px 10px; selection-background-color: {t.accent};
     font-size: 13px;
 }}
-QLineEdit:focus {{ border: 1px solid {t.accent}; }}
+QLineEdit:focus {{ border: 1px solid {rgba(t.accent, 0.9)}; background: {field_bg_f}; }}
 QMenu {{
     background-color: {t.card}; color: {t.text}; border: 1px solid {t.border_strong};
-    border-radius: 8px; padding: 5px;
+    border-radius: 12px; padding: 6px;
 }}
-QMenu::item {{ padding: 6px 26px 6px 12px; border-radius: 5px; }}
-QMenu::item:selected {{ background-color: {t.card_hover}; }}
-QMenu::separator {{ height: 1px; background: {t.border}; margin: 4px 8px; }}
-QDialog {{ background-color: {t.bg0}; color: {t.text}; }}
+QMenu::item {{ padding: 7px 26px 7px 12px; border-radius: 7px; }}
+QMenu::item:selected {{ background-color: {rgba(t.accent, 0.22)}; }}
+QMenu::separator {{ height: 1px; background: {rgba(t.border, 0.8)}; margin: 5px 8px; }}
+QDialog {{ background-color: {dlg_bg}; color: {t.text}; }}
 QSplitter::handle {{ background: transparent; }}
-QSplitter::handle:horizontal:hover {{ background: {t.accent}; border-radius: 2px; }}
-QMessageBox {{ background-color: {t.bg2}; color: {t.text}; }}
+QSplitter::handle:horizontal:hover {{ background: {rgba(t.accent, 0.35)}; border-radius: 3px; }}
+QMessageBox {{ background-color: {t.bg1}; color: {t.text}; }}
 QMessageBox QLabel {{ color: {t.text}; }}
 QMessageBox QPushButton {{
-    background: {t.card}; color: {t.text}; border: 1px solid {t.border};
-    border-radius: 6px; padding: 6px 16px; min-width: 64px;
+    background: {rgba(t.card, 0.92)}; color: {t.text}; border: 1px solid {t.border_strong};
+    border-radius: 10px; padding: 7px 16px; min-width: 64px;
 }}
 QMessageBox QPushButton:hover {{ background: {t.card_hover}; }}
 QMessageBox QPushButton:default {{ background: {t.accent}; color: {t.on_accent}; border-color: {t.accent}; }}
 QPushButton#dlgBtn {{
-    background: {t.card}; color: {t.text}; border: 1px solid {t.border};
-    border-radius: 6px; padding: 6px 16px; font-size: 13px;
+    background: {rgba(t.card, 0.92)}; color: {t.text}; border: 1px solid {t.border_strong};
+    border-radius: 10px; padding: 7px 16px; font-size: 13px;
 }}
 QPushButton#dlgBtn:hover {{ background: {t.card_hover}; }}
 QPushButton#dlgBtnPrimary {{
     background: {t.accent}; color: {t.on_accent}; border: none;
-    border-radius: 6px; padding: 7px 18px; font-size: 13px; font-weight: 600;
+    border-radius: 10px; padding: 8px 18px; font-size: 13px; font-weight: 600;
 }}
 QPushButton#dlgBtnPrimary:hover {{ background: {t.accent_hover}; }}
 """

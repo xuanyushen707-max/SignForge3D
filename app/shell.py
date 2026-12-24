@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QLabel, QFrame,
 
 from . import theme as th
 from . import icons
+from . import glass
 from .widgets import FluentButton, IconButton, ScrollPanel
 
 NAV_ITEMS = [
@@ -39,7 +40,7 @@ class TopBar(QWidget):
     def __init__(self, state, parent=None):
         super().__init__(parent)
         self.state = state
-        self.setFixedHeight(56)
+        self.setFixedHeight(54)
         self.setObjectName("topBar")
         hl = QHBoxLayout(self)
         hl.setContentsMargins(14, 0, 12, 0)
@@ -81,7 +82,7 @@ class TopBar(QWidget):
         self.btn_generate.clicked.connect(self.generateClicked.emit)
         hl.addWidget(self.btn_generate)
         hl.addSpacing(4)
-        self.btn_export = FluentButton("导出彩色 3MF", "accent", "export", self, height=36)
+        self.btn_export = FluentButton("导出彩色 3MF", "secondary", "export", self, height=36)
         self.btn_export.setToolTip("导出彩色 3MF（整体装配 / 平铺布局 / STL / 颜色清单）并自动校验 (Ctrl+E)")
         self.btn_export.clicked.connect(self.exportClicked.emit)
         hl.addWidget(self.btn_export)
@@ -118,7 +119,7 @@ class TopBar(QWidget):
         self._name.setStyleSheet(f"color: {t.text}; background: transparent;")
         self._sub.setStyleSheet(f"color: {t.text_mute}; background: transparent;")
         for s in (self._sep1, self._sep2):
-            s.setStyleSheet(f"background: {t.border};")
+            s.setStyleSheet(f"background: {th.rgba(t.border_strong, 0.7)}; border-radius: 1px;")
         self.btn_theme.set_icon_name("theme_light" if t.dark else "theme_dark")
         # logo：羽电工作室徽标（资源缺失时回退到自绘 SF 图标）
         size = 34
@@ -148,11 +149,9 @@ class TopBar(QWidget):
         self.update()
 
     def paintEvent(self, e):
-        t = th.theme()
         p = QPainter(self)
-        p.fillRect(self.rect(), t.c("bg1"))
-        p.setPen(QPen(t.c("border"), 1.0))
-        p.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        glass.paint_glass(p, QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0), 18.0, th.theme(), tone="panel")
         p.end()
 
 
@@ -162,14 +161,14 @@ class NavRail(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedWidth(78)
+        self.setFixedWidth(86)
         self.setMouseTracking(True)
         self._current = 0
         self._hover = -1
         self._ind = 0.0
         self._theme_hover = False
         self._item_h = 60
-        self._top = 8
+        self._top = 12
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(220)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -222,55 +221,44 @@ class NavRail(QWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self._theme_rect = QRectF(18, self.height() - 84, 42, 34)
+        self._theme_rect = QRectF(self.width() / 2 - 21, self.height() - 88, 42, 34)
 
     def paintEvent(self, e):
         t = th.theme()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w, h = self.width(), self.height()
-        p.fillRect(self.rect(), t.c("bg1"))
-        p.setPen(QPen(t.c("border"), 1.0))
-        p.drawLine(w - 1, 0, w - 1, h)
-        # 选中指示条
-        iy = self._top + self._ind * self._item_h + 12
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(t.c("accent"))
-        p.drawRoundedRect(QRectF(0, iy, 3.5, self._item_h - 24), 1.75, 1.75)
+        glass.paint_glass(p, QRectF(1.0, 1.0, w - 2.0, h - 2.0), 22.0, t, tone="panel")
+        # 悬浮高亮（hover）玻璃胶囊
+        if 0 <= self._hover < len(NAV_ITEMS) and self._hover != self._current:
+            hy = self._top + self._hover * self._item_h
+            glass.paint_glass(p, QRectF(10, hy + 4, w - 20, self._item_h - 8), 15.0, t, tone="pill", shadow=False)
+        # 选中胶囊（随指示动画平滑滑动）
+        iy = self._top + self._ind * self._item_h
+        glass.paint_glass(p, QRectF(10, iy + 4, w - 20, self._item_h - 8), 15.0, t, tone="accent", shadow=False)
         for i, (key, label, icon_name) in enumerate(NAV_ITEMS):
             y = self._top + i * self._item_h
-            r = QRectF(9, y + 4, w - 18, self._item_h - 8)
             active = i == self._current
             hovered = i == self._hover
-            if active:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(t.c("accent", 0.16 if t.dark else 0.12))
-                p.drawRoundedRect(r, 11, 11)
-            elif hovered:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(t.c("text", 0.065))
-                p.drawRoundedRect(r, 11, 11)
-            icon_col = t.accent if active else (t.text if hovered else t.text_dim)
-            pm = icons.pixmap(icon_name, th.qcolor(icon_col).name(), 21, sw=1.65)
+            icon_col = QColor("#FFFFFF") if active else (t.c("text") if hovered else t.c("text_dim"))
+            pm = icons.pixmap(icon_name, icon_col.name(), 21, sw=1.65)
             p.drawPixmap(int(w / 2 - 10.5), int(y + 8), pm)
-            p.setPen(icon_col if active else (t.text if hovered else t.text_mute))
+            p.setPen(QColor("#FFFFFF") if active else (t.c("text") if hovered else t.c("text_mute")))
             p.setFont(th.font(11, 600 if active else 400))
             p.drawText(QRectF(2, y + 32, w - 4, 17), int(Qt.AlignmentFlag.AlignCenter), label)
         # 底部：主题切换 + 版本
         tr = self._theme_rect
         if self._theme_hover:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(t.c("text", 0.08))
-            p.drawRoundedRect(tr, 8, 8)
+            glass.paint_glass(p, tr.adjusted(0, 0, 0, 0), 12.0, t, tone="pill", shadow=False)
         pm = icons.pixmap("theme_light" if t.dark else "theme_dark", t.accent if self._theme_hover else t.text_dim, 17)
         p.drawPixmap(int(tr.center().x() - 8.5), int(tr.center().y() - 8.5), pm)
         p.setPen(t.c("text_mute"))
         p.setFont(th.font(10))
         from core.project import APP_VERSION as _AV
-        p.drawText(QRectF(0, h - 42, w - 1, 18), int(Qt.AlignmentFlag.AlignCenter), f"v{_AV}")
-        p.setFont(th.font(10))
-        p.setPen(t.c("text_mute", 0.85))
-        p.drawText(QRectF(0, h - 26, w - 1, 18), int(Qt.AlignmentFlag.AlignCenter), "Fluent")
+        p.drawText(QRectF(0, h - 46, w - 1, 18), int(Qt.AlignmentFlag.AlignCenter), f"v{_AV}")
+        p.setFont(th.font(9))
+        p.setPen(t.c("text_mute", 0.9))
+        p.drawText(QRectF(0, h - 30, w - 1, 18), int(Qt.AlignmentFlag.AlignCenter), "Liquid Glass")
         p.end()
 
 
@@ -307,10 +295,9 @@ class _MiniProgress(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(0, 1, self.width(), self.height() - 2)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(t.c("border_strong") if not t.dark else QColor("#3A414B"))
+        p.setBrush(t.c("text", 0.10 if t.dark else 0.12))
         p.drawRoundedRect(r, 3, 3)
         if self._busy:
-            # 不确定进度：移动高亮段 + 已知百分比
             w = r.width()
             seg = max(24.0, w * 0.3)
             x = -seg + (w + seg) * self._phase
@@ -320,8 +307,11 @@ class _MiniProgress(QWidget):
             p.setBrush(QBrush(grad))
             p.drawRoundedRect(QRectF(x, r.y(), seg, r.height()), 3, 3)
         else:
-            p.setBrush(t.c("accent"))
-            p.drawRoundedRect(QRectF(r.x(), r.y(), r.width() * max(0.02, self._value), r.height()), 3, 3)
+            fw = r.width() * max(0.02, self._value)
+            fg = QLinearGradient(r.x(), 0, r.x() + fw, 0)
+            fg.setColorAt(0.0, t.c("accent").lighter(112)); fg.setColorAt(1.0, t.c("accent_hover"))
+            p.setBrush(QBrush(fg))
+            p.drawRoundedRect(QRectF(r.x(), r.y(), fw, r.height()), 3, 3)
         p.end()
 
 
@@ -421,9 +411,11 @@ class IssuePopup(QWidget):
         t = th.theme()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setBrush(t.c("card"))
-        p.setPen(QPen(t.c("border_strong"), 1.0))
-        p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 10, 10)
+        r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        p.setBrush(t.c("card", 0.975))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(r, 18, 18)
+        glass.paint_glass(p, r, 18.0, t, tone="menu", shadow=False)
         p.end()
 
 
@@ -483,9 +475,9 @@ class StatusBar(QWidget):
 
     def _sync_theme(self):
         t = th.theme()
-        self.setStyleSheet(f"StatusBar {{ background: {t.bg1}; border-top: 1px solid {t.border}; }} "
+        self.setStyleSheet(f"StatusBar {{ background: transparent; border: none; }} "
                            f"StatusBar QLabel {{ color: {t.text_dim}; background: transparent; }} "
-                           f"#sbSep {{ background: {t.border}; }}")
+                           f"#sbSep {{ background: {th.rgba(t.border_strong, 0.75)}; border-radius: 1px; }}")
         self.update()
 
     def refresh_theme(self):
@@ -494,9 +486,8 @@ class StatusBar(QWidget):
     def paintEvent(self, e):
         t = th.theme()
         p = QPainter(self)
-        p.fillRect(self.rect(), t.c("bg1"))
-        p.setPen(QPen(t.c("border"), 1.0))
-        p.drawLine(0, 0, self.width(), 0)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        glass.paint_glass(p, QRectF(1.0, 1.0, self.width() - 2.0, self.height() - 2.0), 17.0, t, tone="panel")
         p.end()
 
     def _on_doc(self):

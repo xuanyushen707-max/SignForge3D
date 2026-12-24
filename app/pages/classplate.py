@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QSplitter, QLab
 
 from .. import theme as th
 from .. import icons
+from .. import glass
 from ..widgets import ScrollPanel
 from ..param_panels_extra import ClassplateParamsPanel
 from ..viewport import Viewport
@@ -90,7 +91,7 @@ class ClassplatePage(_ModelingBase):
         self.splitter.setHandleWidth(5)
         self.splitter.setChildrenCollapsible(False)
         # 左：样式
-        self.left = QWidget(self.splitter)
+        self.left = glass.GlassPanel(self.splitter)
         self.left.setObjectName("cpPanel")
         self.left.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.left.setMinimumWidth(236)
@@ -118,8 +119,13 @@ class ClassplatePage(_ModelingBase):
         # 中：视口
         self.center = QWidget(self.splitter)
         cl = QVBoxLayout(self.center); cl.setContentsMargins(0, 0, 0, 0)
-        self.viewport = Viewport(self.center, show_controls=True)
-        cl.addWidget(self.viewport)
+        self.vp_frame = glass.GlassFrame(self.center)
+        fl = QVBoxLayout(self.vp_frame)
+        fl.setContentsMargins(8, 8, 8, 8)
+        fl.setSpacing(0)
+        self.viewport = Viewport(self.vp_frame, show_controls=True)
+        fl.addWidget(self.viewport)
+        cl.addWidget(self.vp_frame)
         self.empty_hint = EmptyHint(self.viewport)
         self.viewport.installEventFilter(self)
         # 右：参数
@@ -141,8 +147,9 @@ class ClassplatePage(_ModelingBase):
 
     def _sync_theme(self):
         t = th.theme()
-        self.left.setStyleSheet(f"#cpPanel {{ background: {t.bg2}; border-left: 1px solid {t.border}; }}"
-                                f"#cpTitle {{ color: {t.text}; background: transparent; }} #cpLine {{ background: {t.border}; }}")
+        self.left.setStyleSheet(f"#cpPanel {{ background: transparent; border: none; }}"
+                                f"#cpTitle {{ color: {t.text}; background: transparent; }} #cpLine {{ background: {th.rgba(t.border_strong, 0.55)}; }}")
+        self.left.update()
 
     def _on_style(self, key: str):
         self.state.apply_classplate_style(key)

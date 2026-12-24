@@ -127,6 +127,9 @@ def default_letter_params() -> dict:
         "letter_spacing": 8.0,
         "line_spacing": 1.25,
         "align": "center",
+        "arc_enabled": False,
+        "arc_radius": 300.0,
+        "arc_dir": "up",
         "scale": 1.0,
         "depth": 32.0,
         "wall": 2.4,
@@ -495,6 +498,11 @@ def build_letters(params: dict, printer: dict | None = None,
                                     f"字体“{finfo['name']}”缺少字符：{'、'.join(missing)}，已跳过。",
                                     hint="请更换包含这些字符的字体（推荐微软雅黑 / 黑体）。"))
         placed, _rows = layout_letters(entries, spacing, line_spacing, align)
+
+    if placed and params.get("arc_enabled") and not imp_path:
+        from .geom2d import apply_arc_layout
+        placed = apply_arc_layout(placed, float(params.get("arc_radius", 300.0) or 300.0),
+                                  params.get("arc_dir", "up"), row_gap=spacing * 1.5)
 
     if params.get("scale", 1.0) != 1.0:
         from shapely import affinity

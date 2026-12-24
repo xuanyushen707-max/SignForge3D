@@ -79,3 +79,69 @@ def geom_area(geom) -> float:
         return float(geom.area) if geom is not None else 0.0
     except Exception:
         return 0.0
+
+
+def apply_arc_layout(placed: list[dict], radius: float, direction: str = "up", row_gap: float | None = None) -> list[dict]:
+    """把已排布的字形沿圆弧重新排布（每行独立成弧，旋转字身保持与切线相切）。
+
+    placed: [{"geom", "x"|"w"|"h", "row"|"line", ...}]，字形局部中心为 (0,0)。
+    direction: "up" 上拱（中间高、两侧低）| "down" 下拱。
+    返回顺序与输入一致，更新 x / y / w / h。
+    """
+    if not placed:
+        return placed
+    R = max(20.0, float(radius or 300.0))
+    sign = 1.0 if direction != "down" else -1.0
+    rows: dict = {}
+    for i, g in enumerate(placed):
+        key = g.get("row", g.get("line", 0))
+        rows.setdefault(key, []).append((i, g))
+    out_rows = []
+    for key in sorted(rows.keys()):
+        row = sorted(rows[key], key=lambda t: float(t[1].get("x", (t[1]["geom"].bounds[0] + t[1]["geom"].bounds[2]) / 2.0)))
+        items = []
+        for idx, g in row:
+            geom0 = g["geom"]
+            bb0 = geom0.bounds
+            x0 = float(g.get("x", (bb0[0] + bb0[2]) / 2.0))
+            phi = max(-math.pi * 0.48, min(math.pi * 0.48, x0 / R))
+            nx = R * math.sin(phi)
+            ny = sign * (R * math.cos(phi) - R)
+            ang = -math.degrees(phi) * sign
+            geom = affinity.rotate(geom0, ang, origin=(0, 0)) if abs(ang) > 1e-6 else geom0
+            geom = affinity.translate(geom, xoff=nx, yoff=ny)
+            poly = polygonal(geom)
+            b = poly.bounds if not poly.is_empty else geom.bounds
+            ng = dict(g)
+            ng.update({"geom": geom, "x": (b[0] + b[2]) / 2.0, "y": (b[1] + b[3]) / 2.0,
+                       "w": b[2] - b[0], "h": b[3] - b[1]})
+            items.append((idx, ng, b))
+        minx = min(b[0] for _, _, b in items); maxx = max(b[2] for _, _, b in items)
+        miny = min(b[1] for _, _, b in items); maxy = max(b[3] for _, _, b in items)
+        out_rows.append({"items": items, "minx": minx, "maxx": maxx, "miny": miny, "maxy": maxy})
+    max_h = max((it[1]["h"] for r in out_rows for it in r["items"]), default=10.0)
+    gap = float(row_gap) if row_gap is not None else max(1.0, 0.12 * max_h)
+    y_cursor = 0.0
+    for r in out_rows:
+        dy = y_cursor - r["maxy"]
+        for idx, ng, b in r["items"]:
+            ng["geom"] = affinity.translate(ng["geom"], xoff=0.0, yoff=dy)
+            ng["y"] += dy
+        r["miny"] += dy
+        r["maxy"] += dy
+        y_cursor = r["miny"] - gap
+    all_items = [it for r in out_rows for it in r["items"]]
+    bbs = [it[1]["geom"].bounds for it in all_items]
+    mnx = min(b[0] for b in bbs); mxx = max(b[2] for b in bbs)
+    mny = min(b[1] for b in bbs); mxy = max(b[3] for b in bbs)
+    cx = (mnx + mxx) / 2.0
+    cy = (mny + mxy) / 2.0
+    result = []
+    for idx, ng, _b in all_items:
+        ng["geom"] = affinity.translate(ng["geom"], xoff=-cx, yoff=-cy)
+        ng["x"] -= cx
+        ng["y"] -= cy
+        ng["_idx"] = idx
+        result.append(ng)
+    result.sort(key=lambda g: g.pop("_idx"))
+    return result

@@ -16,7 +16,7 @@ from core.signs_engine import build_sign, default_sign_params, apply_template, S
 from core.solid_engine import build_solid, default_solid_params
 from core.classplate_engine import build_classplate, default_classplate_params, apply_classplate_style, CLASSPLATE_STYLES
 from core.box_engine import build_cardbox, default_cardbox_params, apply_box_template, CARDBOX_TEMPLATES, SLOT_DEFAULTS
-from core.export3mf import export_all, validate_3mf, write_3mf, write_binary_stl, write_manifest
+from core.export3mf import export_all, validate_3mf, write_3mf, write_binary_stl, write_manifest, make_zip_bundle
 
 
 class _BuildBridge(QObject):
@@ -41,6 +41,7 @@ class AppState(QObject):
     materialsChanged = Signal()
     projectsChanged = Signal()
     settingsChanged = Signal()
+    presetsChanged = Signal()
 
     DEBOUNCE_MS = 240
 
@@ -1020,4 +1021,63 @@ class AppState(QObject):
                 report.setdefault("files", []).extend(extra)
             except Exception:
                 pass
+        # ---- 可选：全部导出文件打包为 ZIP（便于分享 / 发厂打印）
+        if opts.get("zip"):
+            try:
+                zpath = make_zip_bundle(out_dir, base, list(report.get("files", [])))
+                report["zip"] = zpath
+                report.setdefault("files", []).append(zpath)
+                report["ok"] = bool(report.get("ok", True))
+            except Exception as exc:
+                report["ok"] = False
+                report["error"] = f"ZIP 打包失败：{exc}"
         return report
+
+    # ------------------------------------------------------------ 我的参数预设
+    def list_presets(self, kind: str | None = None) -> list[dict]:
+        from core import presets
+        return presets.list_presets(kind or self.kind)
+
+    def save_preset(self, name: str) -> dict:
+        from core import presets
+        rec = presets.add_preset(self.kind, name, deep_copy_params(self.params))
+        self.presetsChanged.emit()
+        self.statusMessage.emit(f"已保存参数预设：{rec['name']}")
+        return rec
+
+    def apply_preset(self, pid: str) -> bool:
+        from core import presets
+        rec = presets.get_preset(pid)
+        if not rec or rec.get("kind") != self.kind:
+            return False
+        self._push_undo(f"应用预设：{rec['name']}", "")
+        newp = deep_copy_params(rec["params"])
+
+        def deep_merge(base: dict, over: dict) -> dict:
+            for k, v in over.items():
+                if isinstance(v, dict) and isinstance(base.get(k), dict) and k not in ("part_colors", "layout"):
+                    deep_merge(base[k], v)
+                else:
+                    base[k] = copy.deepcopy(v)
+            return base
+
+        merged = deep_merge(copy.deepcopy(self.params), newp)
+        merged["printer_id"] = self.params.get("printer_id", merged.get("printer_id", "bambu_a1"))
+        merged["curve_tol"] = self.settings.get("curve_tol", merged.get("curve_tol", 0.03))
+        merged["explode"] = float(self.params.get("explode", 0.0) or 0.0)
+        self.doc["params"] = merged
+        self.selection = None
+        self.selectionChanged.emit(None)
+        self.dirty = True
+        self.documentChanged.emit()
+        self.statusMessage.emit(f"已应用参数预设：{rec['name']}")
+        self.schedule_build(20)
+        return True
+
+    def delete_preset(self, pid: str) -> bool:
+        from core import presets
+        ok = presets.delete_preset(pid)
+        if ok:
+            self.presetsChanged.emit()
+            self.statusMessage.emit("已删除参数预设")
+        return ok

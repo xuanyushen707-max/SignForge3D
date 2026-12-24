@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, Q
                                QDialog, QLineEdit, QFileDialog, QMessageBox, QSizePolicy, QApplication)
 
 from . import theme as th
+from . import glass
 from . import icons
 from .widgets import (FluentButton, IconButton, ToggleSwitch, ScrollPanel, show_toast, make_toggle_row, make_field_row)
 from .state import AppState
@@ -50,13 +51,17 @@ def apply_dark_titlebar(widget, dark: bool | None = None, caption_hex: str | Non
 
 
 def _dialog_qss(t: th.Theme) -> str:
-    return (f"QDialog {{ background: {t.bg2}; }} "
+    card_bg = th.rgba(t.card, 0.78) if t.dark else th.rgba(t.card, 0.86)
+    card_bd = th.rgba(t.border_strong, 0.85) if t.dark else th.rgba("#FFFFFF", 0.95)
+    ed_bg = th.rgba("#FFFFFF", 0.07) if t.dark else th.rgba("#FFFFFF", 0.80)
+    ed_bd = th.rgba("#FFFFFF", 0.16) if t.dark else th.rgba("#7E97B8", 0.35)
+    return (f"QDialog {{ background: {t.bg1}; }} "
             f"QLabel {{ color: {t.text}; background: transparent; }} "
             f"#dlgTitle {{ color: {t.text}; font-size: 17px; font-weight: 600; background: transparent; }} "
             f"#dlgSub {{ color: {t.text_dim}; font-size: 12px; background: transparent; }} "
-            f"#dlgCard {{ background: {t.card}; border: 1px solid {t.border}; border-radius: 10px; }} "
+            f"#dlgCard {{ background: {card_bg}; border: 1px solid {card_bd}; border-radius: 18px; }} "
             f"#dlgMuted {{ color: {t.text_mute}; font-size: 11px; background: transparent; }} "
-            f"QLineEdit {{ background: {t.field}; color: {t.text}; border: 1px solid {t.border}; border-radius: 6px; padding: 6px 9px; font-size: 13px; }} "
+            f"QLineEdit {{ background: {ed_bg}; color: {t.text}; border: 1px solid {ed_bd}; border-radius: 10px; padding: 7px 10px; font-size: 13px; }} "
             f"QLineEdit:focus {{ border: 1px solid {t.accent}; }} "
             f"QScrollArea {{ background: transparent; border: none; }}")
 
@@ -96,6 +101,9 @@ class ExportDialog(QDialog):
         self.tg_dxf = ToggleSwitch(card, True)
         cl.addWidget(make_toggle_row("DXF 图纸（面板 / 底板轮廓）", self.tg_dxf,
                                      "发光字：导出透光面板轮廓、底壳底板轮廓（外轮廓 / 字腔内腔 / 安装孔分层）DXF 图纸，可用于激光切割、雕刻机、CNC；立体字：导出整体轮廓 DXF", card))
+        self.tg_zip = ToggleSwitch(card, False)
+        cl.addWidget(make_toggle_row("打包为 ZIP 压缩包", self.tg_zip,
+                                     "把本次导出的全部文件（3MF / STL 分件 / 清单 / DXF）打包为一个 ZIP，方便分享、存档或发给打印厂", card))
         lay.addWidget(card)
         # 输出位置
         row1 = QWidget(self); h1 = QHBoxLayout(row1); h1.setContentsMargins(0, 0, 0, 0); h1.setSpacing(6)
@@ -116,6 +124,8 @@ class ExportDialog(QDialog):
         # 预检状态
         self.lbl_check = QLabel("", self); self.lbl_check.setWordWrap(True); self.lbl_check.setFont(th.font(12))
         lay.addWidget(self.lbl_check)
+        self.lbl_est = QLabel("", self); self.lbl_est.setObjectName("dlgMuted"); self.lbl_est.setWordWrap(True)
+        lay.addWidget(self.lbl_est)
         notes = QLabel("导出后会用独立解析器重新读取 3MF，校验单位、对象数量、部件分组、颜色资源与网格水密性。"
                        "标准 3MF 颜色不等于拓竹/切片软件的 AMS 耗材映射；导入后请在切片软件中确认颜色槽位分配。", self)
         notes.setObjectName("dlgMuted"); notes.setWordWrap(True); lay.addWidget(notes)
@@ -133,10 +143,20 @@ class ExportDialog(QDialog):
         if not ok:
             self.lbl_check.setText("✕ " + msg)
             self.lbl_check.setStyleSheet(f"color: {t.error}; background: transparent;")
+            self.lbl_est.setText("")
             self.btn_ok.setEnabled(False)
             return
         self.btn_ok.setEnabled(True)
         res = self.state.result
+        try:
+            from core.export3mf import estimate_material
+            est = estimate_material(res)
+            self.lbl_est.setText(
+                f"耗材估算（{est['material']} {est['density_g_cm3']} g/cm³ · {est['filament_diameter_mm']} mm 线材）："
+                f"{est['parts_count']} 个打印件，约 {est['total_volume_cm3']:.1f} cm³ / {est['total_weight_g']:.1f} g / "
+                f"{est['total_filament_m']:.1f} m 线材（不含支撑与损耗）")
+        except Exception:
+            self.lbl_est.setText("")
         n_warn = len(res.warnings)
         if n_warn:
             self.lbl_check.setText(f"⚠ 存在 {n_warn} 个警告（不阻止导出，确认后仍可继续）：{res.warnings[0].message}")
@@ -152,10 +172,11 @@ class ExportDialog(QDialog):
 
     def options(self) -> dict:
         return {"assembly_3mf": self.tg_asm.isChecked(), "flat_3mf": self.tg_flat.isChecked(),
-                "stl": self.tg_stl.isChecked(), "manifest": self.tg_manifest.isChecked(), "dxf": self.tg_dxf.isChecked()}
+                "stl": self.tg_stl.isChecked(), "manifest": self.tg_manifest.isChecked(), "dxf": self.tg_dxf.isChecked(),
+                "zip": self.tg_zip.isChecked()}
 
     def _accept(self):
-        if not any(self.options().values()):
+        if not any(v for k, v in self.options().items() if k != "zip"):
             show_toast(self, "请至少选择一种导出内容。", "warning")
             return
         if not self.ed_dir.text().strip():
@@ -271,8 +292,8 @@ class MainWindow(QMainWindow):
         self._update_title()
 
     def _apply_root_theme(self):
-        t = th.theme()
-        self._root.setStyleSheet(f"#root {{ background: {t.bg0}; }}")
+        self._root.setStyleSheet("#ambientRoot { background: transparent; }")
+        self._root.update()
 
     # ------------------------------------------------------------ 图标 / DWM
     def _build_icon(self):
@@ -306,20 +327,21 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ UI 组装
     def _build_ui(self):
-        root = QWidget(self)
-        root.setObjectName("root")
-        root.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        root = glass.AmbientWidget(self)
+        root.setObjectName("ambientRoot")
         self._root = root
         self.setCentralWidget(root)
         rl = QVBoxLayout(root)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(0)
+        rl.setContentsMargins(12, 10, 12, 10)
+        rl.setSpacing(10)
         self.topbar = TopBar(self.state, root)
         rl.addWidget(self.topbar)
         mid = QWidget(root)
+        mid.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        mid.setStyleSheet("background: transparent;")
         ml = QHBoxLayout(mid)
         ml.setContentsMargins(0, 0, 0, 0)
-        ml.setSpacing(0)
+        ml.setSpacing(10)
         self.nav = NavRail(mid)
         ml.addWidget(self.nav)
         self.stack = QStackedWidget(mid)

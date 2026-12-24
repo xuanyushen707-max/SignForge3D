@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QWidget, QPushButton, QAbstractButton, QLabel, QF
 
 from . import theme as th
 from . import icons
+from . import glass
 
 
 def _round_rect_path(x: float, y: float, w: float, h: float, r: float) -> QPainterPath:
@@ -126,18 +127,45 @@ class FluentButton(QPushButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-        bg, fg, border = self._colors()
+        v = self.variant
+        radius = min(self.height() / 2.0, 13.0)
         if not self.isEnabled():
             p.setOpacity(0.42)
-        radius = 7.0
-        p.setBrush(bg)
-        if border.alpha() > 0:
-            p.setPen(QPen(border, 1.0))
+        pressed = self._pressed and self.isEnabled()
+        hov = 1.0 if pressed else float(self._hover)
+        if v in ("primary", "accent"):
+            glass.paint_glass(p, r, radius, t, tone="accent", hover=hov, shadow=True)
+            fg = QColor("#FFFFFF")
+        elif v == "danger":
+            glass.paint_glass(p, r, radius, t, tone="danger", hover=hov, shadow=True)
+            fg = QColor("#FFFFFF")
+        elif v == "secondary":
+            glass.paint_glass(p, r, radius, t, tone="pill", hover=hov, shadow=False)
+            fg = t.c("text")
+        elif v == "outline":
+            glass.paint_glass(p, r, radius, t, tone="field", hover=hov, shadow=False)
+            fg = t.c("text")
+        elif v == "subtle":
+            if hov > 0.01:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(t.c("text", (0.085 if t.dark else 0.065) * hov))
+                p.drawRoundedRect(r, radius, radius)
+            fg = t.c("text")
+        elif v == "ghost":
+            if hov > 0.01:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(t.c("accent", 0.15 * hov))
+                p.drawRoundedRect(r, radius, radius)
+            fg = t.c("accent")
         else:
+            glass.paint_glass(p, r, radius, t, tone="pill", hover=hov, shadow=False)
+            fg = t.c("text")
+        if pressed:
             p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(r, radius, radius)
-        if self.hasFocus() and self.variant in ("primary", "accent"):
-            p.setPen(QPen(t.c("accent", 0.55), 1.6))
+            p.setBrush(QColor(0, 0, 0, 32 if t.dark else 20))
+            p.drawRoundedRect(r, radius, radius)
+        if self.hasFocus() and v in ("primary", "accent", "danger", "secondary", "outline"):
+            p.setPen(QPen(t.c("accent", 0.75), 1.6))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(r.adjusted(-0.5, -0.5, 0.5, 0.5), radius + 1, radius + 1)
         # icon + text
@@ -200,26 +228,17 @@ class IconButton(QPushButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        rad = float(self._radius) + 2.0
         checked = self.isChecked()
-        bg = QColor(0, 0, 0, 0)
-        fg = t.c("text_dim")
+        hover = 1.0 if self.isDown() else float(self._hover)
         if checked:
-            bg = t.c("accent", 0.18)
-            fg = t.c("accent")
-        if self._hover > 0 and self.isEnabled():
-            hov = t.c("accent", 0.22) if checked else t.c("card_hover")
-            hov.setAlpha(int(min(255, hov.alpha() * (0.9 if checked else 1.0)) if not checked else 64))
-            if not checked:
-                hov = t.c("text", 0.09)
-            bg = QColor(int(bg.red() + (hov.red() - bg.red()) * self._hover),
-                        int(bg.green() + (hov.green() - bg.green()) * self._hover),
-                        int(bg.blue() + (hov.blue() - bg.blue()) * self._hover),
-                        int(bg.alpha() + (hov.alpha() - bg.alpha()) * self._hover))
-        if self.isDown():
-            fg = t.c("accent")
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(bg)
-        p.drawRoundedRect(r, self._radius, self._radius)
+            glass.paint_glass(p, r, rad, t, tone="accent", hover=hover, shadow=False)
+            fg = QColor("#FFFFFF")
+        elif hover > 0.01 and self.isEnabled():
+            glass.paint_glass(p, r, rad, t, tone="pill", hover=hover, shadow=False)
+            fg = t.c("accent") if self.isDown() else t.c("text")
+        else:
+            fg = t.c("accent") if self.isDown() else t.c("text_dim")
         if not self.isEnabled():
             p.setOpacity(0.4)
         pm = icons.pixmap(self.icon_name, fg.name(), self.icon_size)
@@ -266,28 +285,44 @@ class ToggleSwitch(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w, h = self.width(), self.height()
-        off = t.c("border_strong") if not t.dark else QColor("#4A515B")
-        on = t.c("accent")
-        track = QColor(int(off.red() + (on.red() - off.red()) * self._pos),
-                       int(off.green() + (on.green() - off.green()) * self._pos),
-                       int(off.blue() + (on.blue() - off.blue()) * self._pos))
-        if self._hover > 0:
-            track = track.lighter(108 if t.dark else 104)
-        p.setPen(QPen(t.c("border_strong", 0.9), 1.0) if self._pos < 0.5 else Qt.PenStyle.NoPen)
-        p.setBrush(track)
-        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), (h - 1) / 2, (h - 1) / 2)
-        knob_d = h - 6 - (0.0)
+        r = QRectF(0.5, 0.5, w - 1, h - 1)
+        rad = (h - 1) / 2.0
+        pos = self._pos
+        if pos < 0.02:
+            og = QLinearGradient(0, 0, 0, h)
+            if t.dark:
+                og.setColorAt(0.0, QColor(255, 255, 255, 46 + int(16 * self._hover)))
+                og.setColorAt(1.0, QColor(255, 255, 255, 26 + int(10 * self._hover)))
+                ob = QColor(255, 255, 255, 72)
+            else:
+                og.setColorAt(0.0, QColor(92, 118, 152, 62 + int(14 * self._hover)))
+                og.setColorAt(1.0, QColor(92, 118, 152, 42 + int(10 * self._hover)))
+                ob = QColor(255, 255, 255, 165)
+            p.setPen(QPen(ob, 1.0))
+            p.setBrush(QBrush(og))
+            p.drawRoundedRect(r, rad, rad)
+        else:
+            off = t.c("border_strong") if not t.dark else QColor("#33415F")
+            on = t.c("accent")
+            mix_c = QColor(int(off.red() + (on.red() - off.red()) * pos),
+                           int(off.green() + (on.green() - off.green()) * pos),
+                           int(off.blue() + (on.blue() - off.blue()) * pos))
+            glass.paint_glass(p, r, rad, t, tone="accent", accent=mix_c, hover=self._hover, shadow=False)
+        knob_d = h - 6.0
         if self._hover > 0.01 and self.isEnabled():
             knob_d += 2.0 * self._hover
-        kx = 3 + (w - 6 - (h - 6)) * self._pos
+        kx = 3.0 + (w - 6.0 - (h - 6.0)) * pos - (knob_d - (h - 6.0)) / 2.0
         ky = (h - knob_d) / 2.0
-        kx -= (knob_d - (h - 6)) / 2.0
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#FFFFFF"))
+        p.setBrush(QColor(0, 4, 12, 78 if t.dark else 46))
+        p.drawEllipse(QRectF(kx + 0.5, ky + 1.6, knob_d, knob_d))
+        kg = QLinearGradient(kx, ky, kx, ky + knob_d)
+        kg.setColorAt(0.0, QColor("#FFFFFF"))
+        kg.setColorAt(0.55, QColor("#F4F8FE") if t.dark else QColor("#FFFFFF"))
+        kg.setColorAt(1.0, QColor("#D8E4F6") if t.dark else QColor("#E7EFFA"))
+        p.setBrush(QBrush(kg))
+        p.setPen(QPen(QColor(255, 255, 255, 190), 1.0))
         p.drawEllipse(QRectF(kx, ky, knob_d, knob_d))
-        if self._pos > 0.5:
-            p.setBrush(QColor(0, 0, 0, 18))
-            p.drawEllipse(QRectF(kx + 2, ky + 2.2, knob_d, knob_d))
         p.end()
 
 
@@ -392,30 +427,45 @@ class FluentSlider(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         cy = self.height() / 2.0
-        pad = 9.0
+        pad = 10.0
         x0, x1 = pad, self.width() - pad
+        tr = QRectF(x0, cy - 3.0, x1 - x0, 6.0)
         p.setPen(Qt.PenStyle.NoPen)
-        # 轨道
-        p.setBrush(t.c("border_strong") if not t.dark else QColor("#3D444E"))
-        p.drawRoundedRect(QRectF(x0, cy - 2, x1 - x0, 4), 2, 2)
+        p.setBrush(t.c("text", 0.10 if t.dark else 0.12))
+        p.drawRoundedRect(tr, 3.0, 3.0)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(t.c("text", 0.08 if t.dark else 0.10), 1.0))
+        p.drawRoundedRect(tr, 3.0, 3.0)
         xv = self._val_to_x()
         if xv > x0 + 1:
             grad = QLinearGradient(x0, 0, xv, 0)
-            grad.setColorAt(0.0, t.c("accent_press"))
+            grad.setColorAt(0.0, t.c("accent").lighter(112))
             grad.setColorAt(1.0, t.c("accent_hover"))
+            p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QBrush(grad))
-            p.drawRoundedRect(QRectF(x0, cy - 2, xv - x0, 4), 2, 2)
-        # 滑块
-        r = 7.0 + 1.2 * self._hover + (1.0 if self._drag else 0.0)
+            p.drawRoundedRect(QRectF(x0, cy - 3.0, xv - x0, 6.0), 3.0, 3.0)
+            p.setBrush(QColor(255, 255, 255, 72))
+            p.drawRoundedRect(QRectF(x0 + 2.0, cy - 2.4, max(0.0, xv - x0 - 4.0), 1.7), 0.85, 0.85)
+        r = 7.2 + 1.1 * self._hover + (0.9 if self._drag else 0.0)
         if self._hover > 0.01 or self._drag:
-            p.setBrush(t.c("accent", 0.18 * (self._hover if not self._drag else 1.0)))
-            p.drawEllipse(QPointF(xv, cy), r + 5, r + 5)
-        p.setBrush(QColor("#FFFFFF") if not t.dark else QColor("#F4F6F9"))
-        p.setPen(QPen(t.c("accent"), 2.4))
+            hov = 1.0 if self._drag else self._hover
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(t.c("accent", 0.20 * hov))
+            p.drawEllipse(QPointF(xv, cy), r + 6, r + 6)
+            p.setBrush(t.c("accent", 0.14 * hov))
+            p.drawEllipse(QPointF(xv, cy), r + 3, r + 3)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(0, 4, 12, 82 if t.dark else 46))
+        p.drawEllipse(QPointF(xv + 0.4, cy + 1.5), r, r)
+        kg = QLinearGradient(xv, cy - r, xv, cy + r)
+        kg.setColorAt(0.0, QColor("#FFFFFF"))
+        kg.setColorAt(1.0, QColor("#D9E5F8") if t.dark else QColor("#EEF4FC"))
+        p.setBrush(QBrush(kg))
+        p.setPen(QPen(t.c("accent", 0.9), 2.0))
         p.drawEllipse(QPointF(xv, cy), r, r)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(t.c("accent"))
-        p.drawEllipse(QPointF(xv, cy), r - 4.2, r - 4.2)
+        p.drawEllipse(QPointF(xv, cy), r - 4.0, r - 4.0)
         p.end()
 
 
@@ -532,11 +582,12 @@ class NumberBox(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
-        bg = t.c("field_hover") if self._focused else t.c("field")
-        border = t.c("error") if self._error else (t.c("accent") if self._focused else t.c("border"))
-        p.setBrush(bg)
-        p.setPen(QPen(border, 1.4 if self._focused else 1.0))
-        p.drawRoundedRect(r, 6, 6)
+        glass.paint_glass(p, r, 10.0, t, tone="field", hover=1.0 if self._focused else 0.0, shadow=False,
+                          tint=(t.error if self._error else t.accent))
+        if self._error or self._focused:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(t.c("error") if self._error else t.c("accent"), 1.5))
+            p.drawRoundedRect(r, 10.0, 10.0)
         self._edit.setStyleSheet("QLineEdit { background: transparent; border: none; padding: 0; color: %s; font-size: 13px; }" % t.text)
         if self._unit:
             p.setPen(t.c("text_mute"))
@@ -562,12 +613,21 @@ class FluentComboBox(QComboBox):
         self.view().window().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.view().setMouseTracking(True)
         self.setMaxVisibleItems(12)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(4)
         if items:
             self.addItems(list(items))
         self._hover = 0.0
         self._anim = QVariantAnimation(self)
         self._anim.setDuration(120)
         self._anim.valueChanged.connect(lambda v: (setattr(self, "_hover", float(v)), self.update()))
+
+    def sizeHint(self):
+        fm = QFontMetrics(self.font())
+        return QSize(max(110, int(fm.horizontalAdvance(self.currentText())) + 46), self._h)
+
+    def minimumSizeHint(self):
+        return QSize(92, self._h)
 
     def enterEvent(self, e):
         self._anim.stop(); self._anim.setStartValue(self._hover); self._anim.setEndValue(1.0); self._anim.start()
@@ -581,11 +641,11 @@ class FluentComboBox(QComboBox):
         # 弹出列表是独立的顶层 Popup 窗口，受父级局部样式表影响时应用级 QSS 不会生效，
         # 这里显式设置不透明圆角背景，避免列表项文字透出下方界面导致看不清。
         t = th.theme()
-        return (f"QAbstractItemView {{ background-color: {t.card}; color: {t.text}; border: 1px solid {t.border_strong}; border-radius: 8px; "
-                f"padding: 4px; selection-background-color: {t.accent_soft}; selection-color: {t.text}; outline: none; font-size: 13px; }} "
-                f"QAbstractItemView::item {{ padding: 6px 10px; border-radius: 5px; min-height: 24px; }} "
-                f"QAbstractItemView::item:hover {{ background-color: {t.card_hover}; }} "
-                f"QAbstractItemView::item:selected {{ background-color: {t.accent_soft}; color: {t.text}; }}")
+        return (f"QAbstractItemView {{ background-color: {t.card}; color: {t.text}; border: 1px solid {t.border_strong}; border-radius: 12px; "
+                f"padding: 6px; selection-background-color: {th.rgba(t.accent, 0.30)}; selection-color: {t.text}; outline: none; font-size: 13px; }} "
+                f"QAbstractItemView::item {{ padding: 7px 10px; border-radius: 7px; min-height: 24px; }} "
+                f"QAbstractItemView::item:hover {{ background-color: {th.rgba(t.accent, 0.16)}; }} "
+                f"QAbstractItemView::item:selected {{ background-color: {th.rgba(t.accent, 0.30)}; color: {t.text}; }}")
 
     def showPopup(self):
         w = self.view().window()
@@ -598,12 +658,12 @@ class FluentComboBox(QComboBox):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
-        bg = t.c("field")
-        if self._hover > 0:
-            bg = QColor(int(bg.red() + (t.c("field_hover").red() - bg.red()) * self._hover), int(bg.green() + (t.c("field_hover").green() - bg.green()) * self._hover), int(bg.blue() + (t.c("field_hover").blue() - bg.blue()) * self._hover))
-        p.setBrush(bg)
-        p.setPen(QPen(t.c("accent") if self.hasFocus() else (t.c("border_strong") if self._hover > 0.5 else t.c("border")), 1.0))
-        p.drawRoundedRect(r, 6, 6)
+        rad = min(self.height() / 2.0, 12.0)
+        glass.paint_glass(p, r, rad, t, tone="field", hover=self._hover, shadow=False)
+        if self.hasFocus() or self._hover > 0.5:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(t.c("accent", 0.88 if self.hasFocus() else 0.38), 1.4 if self.hasFocus() else 1.0))
+            p.drawRoundedRect(r, rad, rad)
         p.setPen(t.c("text"))
         p.setFont(self.font())
         fm = QFontMetrics(self.font())
@@ -685,18 +745,15 @@ class SegmentControl(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         n = max(1, len(self._options))
         r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
-        p.setBrush(t.c("field"))
-        p.setPen(QPen(t.c("border"), 1.0))
-        p.drawRoundedRect(r, 8, 8)
-        seg_w = (self.width() - 4) / n
-        ind_x = 2 + self._indicator * seg_w
-        ind = QRectF(ind_x, 2.5, seg_w, self.height() - 5)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(t.c("accent"))
-        p.drawRoundedRect(ind, 6, 6)
+        rad = (self.height() - 1) / 2.0
+        glass.paint_glass(p, r, rad, t, tone="field", shadow=False)
+        seg_w = (self.width() - 6) / n
+        ind_x = 3 + self._indicator * seg_w
+        ind = QRectF(ind_x, 3, seg_w, self.height() - 6)
+        glass.paint_glass(p, ind, (self.height() - 7) / 2.0, t, tone="accent", shadow=True, rim=0.9)
         p.setFont(th.font(12, 600))
         for i, (k, label) in enumerate(self._options):
-            rect = QRectF(2 + i * seg_w, 0, seg_w, self.height())
+            rect = QRectF(3 + i * seg_w, 0, seg_w, self.height())
             selected_t = max(0.0, 1.0 - abs(self._indicator - i))
             col = th.qcolor(t.text_dim)
             if self._hover_idx == i and i != self._index_of(self._current):
@@ -827,16 +884,12 @@ class CollapsibleCard(QFrame):
         t = th.theme()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
-        p.setBrush(t.c("card"))
+        r = QRectF(3.0, 2.0, self.width() - 6.0, self.height() - 8.0)
+        glass.paint_glass(p, r, 16.0, t, tone="card", hover=(0.55 if self._hover_header else 0.0), shadow=True)
         if self._flash > 0:
-            border = QColor(int(t.c("border").red() + (t.c("accent").red() - t.c("border").red()) * self._flash),
-                            int(t.c("border").green() + (t.c("accent").green() - t.c("border").green()) * self._flash),
-                            int(t.c("border").blue() + (t.c("accent").blue() - t.c("border").blue()) * self._flash))
-            p.setPen(QPen(border, 1.4))
-        else:
-            p.setPen(QPen(t.c("border"), 1.0))
-        p.drawRoundedRect(r, 10, 10)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(t.c("accent", 0.85 * self._flash), 1.6))
+            p.drawRoundedRect(r, 16.0, 16.0)
         p.end()
 
 
@@ -878,7 +931,7 @@ class _CardHeader(QWidget):
         # 顶部圆角高亮
         if self._hover > 0:
             path = QPainterPath()
-            path.addRoundedRect(QRectF(1.5, 1.5, self.width() - 3, self.height() - 2), 9, 9)
+            path.addRoundedRect(QRectF(4.0, 2.5, self.width() - 8, self.height() - 3), 14, 14)
             p.setClipPath(path)
             p.fillRect(self.rect(), t.c("text", 0.035))
         x = 14
@@ -981,16 +1034,19 @@ class ColorPickerButton(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
-        p.setBrush(t.c("field_hover") if self._hover else t.c("field"))
-        p.setPen(QPen(t.c("border_strong") if self._hover else t.c("border"), 1.0))
-        p.drawRoundedRect(r, 6, 6)
+        rad = min(self.height() / 2.0, 11.0)
+        glass.paint_glass(p, r, rad, t, tone="field", hover=1.0 if self._hover else 0.0, shadow=False)
+        if self._hover:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(t.c("accent", 0.48), 1.2))
+            p.drawRoundedRect(r, rad, rad)
         # 色块
-        sw = QRectF(7, 6, 18, 18)
-        p.setPen(QPen(t.c("border_strong"), 1.0))
+        sw = QRectF(8, (self.height() - 16) / 2.0, 16, 16)
+        p.setPen(QPen(QColor(255, 255, 255, 160), 1.4))
         p.setBrush(QColor(self._color))
-        p.drawRoundedRect(sw, 4.5, 4.5)
+        p.drawRoundedRect(sw, 5, 5)
         p.setPen(t.c("text"))
-        p.setFont(th.font(12, 500, mono=True))
+        p.setFont(th.font(12, 600, mono=True))
         p.drawText(QRectF(32, 0, self.width() - 50, self.height()), int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft), self._color.upper())
         pm = icons.pixmap("chevron-down", t.text_mute, 12)
         p.drawPixmap(self.width() - 21, (self.height() - 12) // 2, pm)
@@ -1069,9 +1125,11 @@ class _ColorPopup(QWidget):
         t = th.theme()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setBrush(t.c("card"))
-        p.setPen(QPen(t.c("border_strong"), 1.0))
-        p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 10, 10)
+        r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        p.setBrush(t.c("card", 0.985))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(r, 16, 16)
+        glass.paint_glass(p, r, 16.0, t, tone="menu", shadow=False)
         p.end()
 
 
@@ -1216,8 +1274,15 @@ class Divider(QFrame):
         self.setStyleSheet(f"background: {th.theme().border};")
 
     def paintEvent(self, e):
+        t = th.theme()
         p = QPainter(self)
-        p.fillRect(self.rect(), th.c("border", 0.75))
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        g = QLinearGradient(0, 0, self.width(), 0)
+        g.setColorAt(0.0, t.c("border", 0.0))
+        g.setColorAt(0.2, t.c("border", 0.75))
+        g.setColorAt(0.8, t.c("border", 0.75))
+        g.setColorAt(1.0, t.c("border", 0.0))
+        p.fillRect(self.rect(), QBrush(g))
         p.end()
 
 
@@ -1281,9 +1346,11 @@ class Toast(QWidget):
         t = th.theme()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setBrush(t.c("card"))
-        p.setPen(QPen(t.c("border_strong"), 1.0))
-        p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 10, 10)
+        r = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
+        p.setBrush(t.c("card", 0.95))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
+        glass.paint_glass(p, r, r.height() / 2.0, t, tone="menu", shadow=True)
         col = {"info": t.accent, "success": t.success, "warning": t.warning, "error": t.error}.get(self._kind, t.accent)
         icon_name = {"info": "info", "success": "check", "warning": "warning", "error": "error"}.get(self._kind, "info")
         pm = icons.pixmap(icon_name, col, 17)

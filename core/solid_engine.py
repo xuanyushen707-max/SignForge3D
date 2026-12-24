@@ -13,6 +13,7 @@ from .engine import Issue, Part, ModelResult, params_hash, layout_letters
 from .fonts import get_face, font_by_id, glyph_entries
 from .geom2d import polygonal, safe_buffer, polygons_list, geom_area
 import numpy as np
+import shapely
 
 from .mesh import (extrude_geom, extrude_polygon, union_solids, check_watertight_any, Mesh, EMPTY_MESH,
                    _clean_ring, _ring_area2, _triangulate_rings)
@@ -31,6 +32,9 @@ def default_solid_params() -> dict:
         "letter_spacing": 0.0,
         "line_spacing": 1.25,
         "align": "center",
+        "arc_enabled": False,
+        "arc_radius": 300.0,
+        "arc_dir": "up",
         "scale": 1.0,
         "use_advance": True,
         "thickness": 14.0,
@@ -38,8 +42,9 @@ def default_solid_params() -> dict:
         # ---- 字体倒角（立体字边缘斜切 / 圆弧过渡）
         "bevel_enabled": False,
         "bevel_size": 0.8,
-        "bevel_segments": 4,
-        "bevel_profile": "chamfer",   # chamfer 直线斜切 | round 圆弧过渡
+        "bevel_segments": 12,
+        "bevel_auto_segments": True,   # 自动平滑分段（按 0.11 mm 弦长自动 6–24 段）
+        "bevel_profile": "soft",      # chamfer 直线斜切 | round 圆弧过渡 | soft S 形柔弧（G2 连续，最圆滑）
         "bevel_where": "front",       # front 正面 | back 背面 | both 双面
         "bridge": False,
         "bridge_distance": 2.0,
@@ -255,131 +260,395 @@ def _manifold_tris3(pg):
         return []
 
 
-def _bevel_shell(poly, z0: float, z1: float, b: float, n: int, profile: str):
-    """生成带「顶端连续倒角」的闭合实体（单一水密壳体）：
-    底面 P@z0 → 直壁 P 到 z1-b → 在 (P, z1-b) 与 (内缩轮廓 P_b, z1) 之间用『环带三角化抬升』
-    生成连续的斜切平面或圆弧曲面（无阶梯）→ 顶盖 P_b。
-    拓扑退化（内缩后轮廓消失 / 孔洞合并 / 无效）时返回 None。"""
+def bevel_effective_segments(size: float, segments: int = 12, profile: str = "soft", auto: bool = True) -> int:
+    """实际使用的倒角分段数：直线斜切恒为 1；自动模式下按曲线弧长以约 0.11 mm 弦长细分（6–24 段）。"""
+    if profile == "chamfer":
+        return 1
+    if auto:
+        arc = (math.pi / 2.0) * float(size) if profile == "round" else 1.22 * float(size)
+        return int(max(6, min(24, math.ceil(arc / 0.11))))
+    return max(1, min(24, int(segments)))
+
+
+def bevel_recommended_layer(size: float) -> float:
+    """按倒角尺寸给出建议打印层高（mm）：曲面圆弧半径≈倒角尺寸，层高越小曲面台阶 / 层纹越不明显。"""
+    return round(max(0.06, min(0.16, float(size) * 0.08)), 2)
+
+
+def _bevel_rings(pg):
+    ext = _clean_ring(list(pg.exterior.coords), ccw=True)
+    if not ext:
+        return []
+    rings = [ext]
+    for r in pg.interiors:
+        h = _clean_ring(list(r.coords), ccw=False)
+        if h:
+            rings.append(h)
+    return rings
+
+
+def _bevel_ring_normals(rings):
+    """坐标(4位小数) -> 水平外法线单位向量（角平分）。"""
+    out = {}
+    for r in rings:
+        P = np.asarray(r, dtype=np.float64)
+        n = len(P)
+        if n < 3:
+            continue
+        ep = P - np.roll(P, 1, axis=0)
+        en = np.roll(P, -1, axis=0) - P
+        lp = np.hypot(ep[:, 0], ep[:, 1]); lp[lp < 1e-12] = 1.0
+        ln = np.hypot(en[:, 0], en[:, 1]); ln[ln < 1e-12] = 1.0
+        npv = np.stack([-ep[:, 1] / lp, ep[:, 0] / lp], axis=1)
+        nnv = np.stack([-en[:, 1] / ln, en[:, 0] / ln], axis=1)
+        bis = npv + nnv
+        bl = np.hypot(bis[:, 0], bis[:, 1])
+        bad = bl < 1e-6
+        if np.any(bad):
+            bis[bad] = nnv[bad]; bl[bad] = 1.0
+        bis = bis / bl[:, None]
+        for q, nv in zip(r, bis):
+            out[(round(q[0], 4), round(q[1], 4))] = (-float(nv[0]), -float(nv[1]))
+    return out
+
+
+def _bevel_profile_points(profile, n, b):
+    ts = np.linspace(0.0, 1.0, n + 1)
+    if profile == "chamfer":
+        return b * ts, b * ts, np.full(n + 1, math.pi / 4.0)
+    if profile == "round":
+        th = ts * (math.pi / 2.0)
+        return b * (1.0 - np.cos(th)), b * np.sin(th), th
+    def th_fn(t):
+        return (math.pi / 2.0) * (6.0 * t ** 5 - 15.0 * t ** 4 + 10.0 * t ** 3)
+    grid = np.linspace(0.0, 1.0, 2001)
+    thg = np.array([th_fn(float(x)) for x in grid])
+    si, co = np.sin(thg), np.cos(thg)
+    dg = grid[1] - grid[0]
+    cs = np.concatenate([[0.0], np.cumsum((si[1:] + si[:-1]) * 0.5 * dg)])
+    cc = np.concatenate([[0.0], np.cumsum((co[1:] + co[:-1]) * 0.5 * dg)])
+    tot = max(1e-9, float(cc[-1]))
+    return b * np.interp(ts, grid, cs) / tot, b * np.interp(ts, grid, cc) / tot, np.array([th_fn(float(t)) for t in ts])
+
+
+def _bevel_cap_tris(rings):
+    """任意带孔多边形端盖三角化：先用可见桥把孔并入外环（自实现），再耳切。
+    保证端盖边界逐点使用原环顶点、不跳过共线点，与侧带边界完全吻合（水密）。"""
+    if not rings or len(rings[0]) < 3:
+        return [], []
+    outer = list(rings[0])
+    holes = [list(r) for r in rings[1:]]
+    all_pts = [q for r in rings for q in r]
+    # 以 shapely 校验桥接结果（仅作最终校验，成本低）
     try:
+        reg_poly = Polygon(rings[0], rings[1:])
+        reg_area = float(reg_poly.area)
+    except Exception:
+        return [], []
+
+    def isect(a, b, c, d):
+        def cr(o, p, q):
+            return (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+        d1, d2 = cr(a, b, c), cr(a, b, d)
+        d3, d4 = cr(c, d, a), cr(c, d, b)
+        if ((d1 > 1e-9 and d2 < -1e-9) or (d1 < -1e-9 and d2 > 1e-9)) and ((d3 > 1e-9 and d4 < -1e-9) or (d3 < -1e-9 and d4 > 1e-9)):
+            return True
+        return False
+
+    def on_seg(a, b, q):
+        if abs((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])) > 1e-7:
+            return False
+        return min(a[0], b[0]) - 1e-9 <= q[0] <= max(a[0], b[0]) + 1e-9 and min(a[1], b[1]) - 1e-9 <= q[1] <= max(a[1], b[1]) + 1e-9
+
+    def collinear(a, b, c):
+        return abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) < 1e-7
+
+    def _shoe_area(pts):
+        return abs(sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1] for i in range(len(pts)))) / 2.0
+
+    cur_area = _shoe_area(outer)
+    guard = 0
+    while holes and guard < 50:
+        guard += 1
+        # 选择最靠右的孔优先桥接
+        holes.sort(key=lambda hp: -max(q[0] for q in hp))
+        hp = holes.pop(0)
+        # 孔上最右顶点
+        hi = max(range(len(hp)), key=lambda i: (hp[i][0], hp[i][1]))
+        h = hp[hi]
+        # 候选外环顶点按距离升序
+        cand = sorted(range(len(outer)), key=lambda i: (outer[i][0] - h[0]) ** 2 + (outer[i][1] - h[1]) ** 2)
+        other_rings = [outer] + holes + [hp]
+        edges = []
+        for r in other_rings:
+            for i in range(len(r)):
+                edges.append((r[i], r[(i + 1) % len(r)]))
+        other_pts = [q for r in other_rings for q in r]
+        chosen = None
+        for oi in cand:
+            o = outer[oi]
+            # 不允许桥与孔/外环在端点处的邻边共线
+            if collinear(h, o, hp[(hi - 1) % len(hp)]) or collinear(h, o, hp[(hi + 1) % len(hp)]):
+                continue
+            if collinear(h, o, outer[(oi - 1) % len(outer)]) or collinear(h, o, outer[(oi + 1) % len(outer)]):
+                continue
+            ok = True
+            for (a, b) in edges:
+                if a == h or b == h or a == o or b == o:
+                    continue
+                if isect(h, o, a, b) or on_seg(h, o, a) or on_seg(h, o, b):
+                    ok = False
+                    break
+            if not ok:
+                continue
+            # 桥中点须位于多边形材料内部
+            mx, my = (h[0] + o[0]) / 2.0, (h[1] + o[1]) / 2.0
+            try:
+                if not reg_poly.contains(Point(mx, my)):
+                    continue
+            except Exception:
+                continue
+            # 桥不得穿过其它顶点
+            if any(q != h and q != o and on_seg(h, o, q) for q in other_pts):
+                continue
+            chosen = oi
+            break
+        if chosen is None:
+            return [], []
+        oi = chosen
+        merged = outer[:oi + 1] + hp[hi:] + hp[:hi + 1] + outer[oi:]
+        # 桥接后为弱简单多边形（桥端点重复），用鞋带面积校验：当前材料面积减去本孔面积
+        expect = cur_area - _shoe_area(hp)
+        if abs(_shoe_area(merged) - expect) > max(1e-2, reg_area * 2e-3):
+            return [], []
+        outer = merged
+        cur_area = expect
+
+    # 耳切（三角剖分）：保留所有共线边界顶点
+    pts = outer
+    n = len(pts)
+    if n < 3:
+        return [], []
+
+    def cross(a, b, c):
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    # 确保逆时针（正面积）
+    area2 = sum(pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1] for i in range(n))
+    if area2 < 0:
+        pts.reverse()
+    idx = list(range(len(pts)))
+    tris = []
+    guard = 0
+    while len(idx) > 3 and guard < 200000:
+        guard += 1
+        m = len(idx)
+        clipped = False
+        for k in range(m):
+            ia, ib, ic = idx[(k - 1) % m], idx[k], idx[(k + 1) % m]
+            a, b, c = pts[ia], pts[ib], pts[ic]
+            cr = cross(a, b, c)
+            if cr <= 1e-9:
+                continue
+            ok = True
+            for j in idx:
+                if j == ia or j == ib or j == ic:
+                    continue
+                q = pts[j]
+                if q == a or q == b or q == c:
+                    continue
+                c1, c2, c3 = cross(a, b, q), cross(b, c, q), cross(c, a, q)
+                if c1 >= -1e-9 and c2 >= -1e-9 and c3 >= -1e-9:
+                    ok = False
+                    break
+            if ok:
+                tris.append((ia, ib, ic))
+                idx.pop(k)
+                clipped = True
+                break
+        if not clipped:
+            # 去掉共线/重复顶点，避免卡死
+            removed = False
+            for k in range(len(idx)):
+                ia, ib, ic = idx[(k - 1) % len(idx)], idx[k], idx[(k + 1) % len(idx)]
+                if abs(cross(pts[ia], pts[ib], pts[ic])) < 1e-7:
+                    idx.pop(k)
+                    removed = True
+                    break
+            if not removed:
+                # 兜底：切最小凸角
+                best = None
+                for k in range(len(idx)):
+                    ia, ib, ic = idx[(k - 1) % len(idx)], idx[k], idx[(k + 1) % len(idx)]
+                    cr = cross(pts[ia], pts[ib], pts[ic])
+                    if cr > 1e-12 and (best is None or cr < best[0]):
+                        best = (cr, k)
+                if best is None:
+                    break
+                k = best[1]
+                ia, ib, ic = idx[(k - 1) % len(idx)], idx[k], idx[(k + 1) % len(idx)]
+                tris.append((ia, ib, ic))
+                idx.pop(k)
+    if len(idx) == 3:
+        tris.append((idx[0], idx[1], idx[2]))
+    return tris, pts
+
+
+def _bevel_shell(poly, z0, z1, b, n, profile="chamfer"):
+    try:
+        if poly is None or poly.is_empty or poly.geom_type != "Polygon":
+            return None
         zs = z1 - b
         if b <= 1e-4 or zs < z0 - 1e-6:
             return None
-        n = max(1, int(n))
-        # 多级截面：k=0 原轮廓 @ z1-b -> k=n 内缩 b @ z1（圆弧按 1-sqrt(1-t^2) 内缩，直线斜切按 t 线性内缩）
-        levels = []
-        for k in range(n + 1):
-            t = k / float(n)
+        if profile not in ("chamfer", "round", "soft"):
+            profile = "chamfer"
+        n = 1 if profile == "chamfer" else max(1, int(n))
+        ins, zrel, theta = _bevel_profile_points(profile, n, b)
+        L = n + 1
+        levels, level_rings, level_nrm = [], [], []
+        prev_pg = None
+        prev_ins = 0.0
+        base_nr = None
+        for k in range(L):
             if k == 0:
                 pg = poly
+                prev_pg = pg; prev_ins = 0.0
             else:
-                ins = (b * (1.0 - math.sqrt(max(0.0, 1.0 - t * t)))) if profile == "round" else (b * t)
-                pg = polygonal(poly.buffer(-ins, join_style=2, mitre_limit=2.4))
-                if pg.is_empty or (not pg.is_valid) or geom_area(pg) < 0.2:
-                    return None
-            levels.append((pg, float((z1 - b) + b * t)))
-        pb = levels[-1][0]
+                want = float(ins[k])
+                if k < L - 1 and (want - prev_ins) < 3e-3:
+                    pg = prev_pg
+                else:
+                    pg = polygonal(poly.buffer(-want, join_style=2, mitre_limit=2.4))
+                    prev_pg = pg; prev_ins = want
+            if pg.is_empty or (not pg.is_valid):
+                return None
+            pl = polygons_list(pg)
+            if len(pl) != 1:
+                return None
+            pg = pl[0]
+            if pg.area < 0.2:
+                return None
+            rings = _bevel_rings(pg)
+            if not rings:
+                return None
+            if k == 0:
+                base_nr = len(rings)
+            elif len(rings) != base_nr:
+                return None
+            levels.append(pg)
+            level_rings.append(rings)
+            level_nrm.append(_bevel_ring_normals(rings))
+        pos_np, nor_np, tris = [], [], []
+        vcount = 0
 
-        def rings_of(pg):
-            ext = _clean_ring(list(pg.exterior.coords), ccw=True)
-            holes = [h for h in (_clean_ring(list(r.coords), ccw=False) for r in pg.interiors) if h]
-            return ([ext] if ext else []) + holes
+        def add_mesh(pts3, nrms, tri_idx):
+            nonlocal vcount
+            pos_np.append(np.asarray(pts3, dtype=np.float64))
+            nor_np.append(np.asarray(nrms, dtype=np.float64))
+            t = np.asarray(tri_idx, dtype=np.uint32).reshape(-1, 3)
+            if len(t):
+                tris.append(t + vcount)
+            vcount += len(pts3)
 
-        flat_pts = []      # 平面三角形（侧壁 / 端盖）：每面独立顶点 + 面法线
-        flat_nrm = []
-        band_pts = []      # 倒角/圆弧带三角形：按位置平滑法线
-        band_nrm = []
-        band_tag = []
-
-        def add_flat(p0, p1, p2):
-            a_ = np.asarray(p1, dtype=np.float64) - np.asarray(p0, dtype=np.float64)
-            b_ = np.asarray(p2, dtype=np.float64) - np.asarray(p0, dtype=np.float64)
-            nrm = np.cross(a_, b_)
-            ln = float(np.linalg.norm(nrm))
-            if ln < 1e-12:
-                return
-            nrm = nrm / ln
-            flat_pts.extend([p0, p1, p2])
-            flat_nrm.extend([nrm, nrm, nrm])
-
-        def add_band(p0, p1, p2):
-            a_ = np.asarray(p1, dtype=np.float64) - np.asarray(p0, dtype=np.float64)
-            b_ = np.asarray(p2, dtype=np.float64) - np.asarray(p0, dtype=np.float64)
-            nrm = np.cross(a_, b_)
-            ln = float(np.linalg.norm(nrm))
-            if ln < 1e-12:
-                return
-            nrm = nrm / ln
-            band_pts.extend([p0, p1, p2])
-            band_nrm.extend([nrm, nrm, nrm])
-
-        # ---- 1) 直壁（z0 → zs），P 的轮廓环
-        for r in rings_of(poly):
-            m = len(r)
-            for i in range(m):
-                x1, y1 = r[i]
-                x2, y2 = r[(i + 1) % m]
-                add_flat((x1, y1, z0), (x2, y2, z0), (x2, y2, zs))
-                add_flat((x1, y1, z0), (x2, y2, zs), (x1, y1, zs))
-
-        # ---- 2) 各级截面之间的连续过渡带（环带三角化抬升，外环取低 z、内环取高 z；连续斜面 / 圆弧面，无阶梯）
+        # 1) 倒角带
         for k in range(n):
-            pg_lo, z_lo = levels[k]
-            pg_hi, z_hi = levels[k + 1]
-            if abs(z_hi - z_lo) < 1e-9:
-                continue
-            band = pg_lo.difference(pg_hi)
+            lo, hi = levels[k], levels[k + 1]
+            zl, zh = zs + float(zrel[k]), zs + float(zrel[k + 1])
+            cth_l, sth_l = math.cos(float(theta[k])), math.sin(float(theta[k]))
+            cth_h, sth_h = math.cos(float(theta[k + 1])), math.sin(float(theta[k + 1]))
+            band = lo.difference(hi)
+            hi_keys = {(round(q[0], 4), round(q[1], 4)) for rr in level_rings[k + 1] for q in rr}
+            lo_keys = {(round(q[0], 4), round(q[1], 4)) for rr in level_rings[k] for q in rr}
             if band.is_empty:
+                r_lo = level_rings[k]; r_hi = level_rings[k + 1]
+                same = len(r_lo) == len(r_hi) and all(
+                    len(a) == len(b) and all(abs(a[i][0] - b[i][0]) < 1e-6 and abs(a[i][1] - b[i][1]) < 1e-6 for i in range(len(a)))
+                    for a, b in zip(r_lo, r_hi))
+                if not same:
+                    return None
+                for ring in r_lo:
+                    cn = len(ring)
+                    for j in range(cn):
+                        j2 = (j + 1) % cn
+                        p1 = ring[j]; p2 = ring[j2]
+                        n1 = level_nrm[k].get((round(p1[0], 4), round(p1[1], 4)), (0.0, -1.0))
+                        n2 = level_nrm[k].get((round(p2[0], 4), round(p2[1], 4)), (0.0, -1.0))
+                        pts = [[p1[0], p1[1], zl], [p2[0], p2[1], zl], [p2[0], p2[1], zh], [p1[0], p1[1], zh]]
+                        nr = [[n1[0] * cth_l, n1[1] * cth_l, sth_l], [n2[0] * cth_l, n2[1] * cth_l, sth_l],
+                              [n2[0] * cth_h, n2[1] * cth_h, sth_h], [n1[0] * cth_h, n1[1] * cth_h, sth_h]]
+                        add_mesh(pts, nr, [(0, 1, 2), (0, 2, 3)])
                 continue
-            b_hi = pg_hi.boundary
             for comp in polygons_list(band):
-                for (q0, q1, q2) in _manifold_tris3(comp):
-                    def _zt(q):
-                        try:
-                            return z_hi if b_hi.distance(Point(q[0], q[1])) < 1e-3 else z_lo
-                        except Exception:
-                            return z_lo
-                    add_band((q0[0], q0[1], _zt(q0)), (q1[0], q1[1], _zt(q1)), (q2[0], q2[1], _zt(q2)))
-
-        # ---- 3) 顶盖（+Z，内缩轮廓 P_b）
-        for (q0, q1, q2) in _manifold_tris3(pb):
-            add_flat((q0[0], q0[1], z1), (q1[0], q1[1], z1), (q2[0], q2[1], z1))
-
-        # ---- 4) 底面（-Z，完整轮廓 P）
-        for (q0, q1, q2) in _manifold_tris3(poly):
-            add_flat((q0[0], q0[1], z0), (q2[0], q2[1], z0), (q1[0], q1[1], z0))
-
-        if not flat_pts and not band_pts:
+                rings_c = _bevel_rings(comp)
+                if not rings_c:
+                    continue
+                flat = [p for r in rings_c for p in r]
+                t_idx = _triangulate_rings(rings_c)
+                if len(t_idx) == 0:
+                    return None
+                XY = np.asarray(flat, dtype=np.float64)
+                gp = shapely.points(XY)
+                d_hi = np.asarray(shapely.distance(gp, hi.boundary))
+                d_lo = np.asarray(shapely.distance(gp, lo.boundary))
+                on_hi = d_hi <= d_lo + 1e-12
+                Z = np.where(on_hi, zh, zl)
+                pts3 = np.column_stack([XY, Z])
+                nr = np.zeros((len(XY), 3))
+                for i, (x, y) in enumerate(flat):
+                    key = (round(x, 4), round(y, 4))
+                    if on_hi[i]:
+                        n2 = level_nrm[k + 1].get(key); c_, s_ = cth_h, sth_h
+                        if n2 is None:
+                            n2 = level_nrm[k].get(key) or (0.0, 0.0)
+                    else:
+                        n2 = level_nrm[k].get(key); c_, s_ = cth_l, sth_l
+                        if n2 is None:
+                            n2 = level_nrm[k + 1].get(key) or (0.0, 0.0)
+                    nr[i] = (n2[0] * c_, n2[1] * c_, s_)
+                add_mesh(pts3, nr, t_idx)
+        # 2) 直壁
+        for ring in level_rings[0]:
+            cnt = len(ring)
+            for j in range(cnt):
+                p1 = ring[j]; p2 = ring[(j + 1) % cnt]
+                ex, ey = p2[0] - p1[0], p2[1] - p1[1]
+                el = math.hypot(ex, ey) or 1.0
+                wnx, wny = ey / el, -ex / el
+                pts = [[p1[0], p1[1], zs], [p2[0], p2[1], zs], [p2[0], p2[1], z0], [p1[0], p1[1], z0]]
+                add_mesh(pts, [[wnx, wny, 0.0]] * 4, [(0, 3, 2), (0, 2, 1)])
+        # 3) 顶盖（孔桥接 + 耳切，保留所有共线边界顶点，与环带边界逐点吻合）
+        rings_top = level_rings[-1]
+        t_top, flat_top = _bevel_cap_tris(rings_top)
+        if len(t_top) == 0:
             return None
-        # ---- 5) 合并顶点 / 法线（倒角带内部按位置累计面积加权平滑法线）
-        pos = list(flat_pts) + list(band_pts)
-        nor = [tuple(float(v) for v in nv) for nv in flat_nrm]
-        # 倒角带平滑
-        acc = {}
-        keys = []
-        for p3 in band_pts:
-            k = (round(p3[0], 4), round(p3[1], 4), round(p3[2], 4))
-            keys.append(k)
-        for i, k in enumerate(keys):
-            v = acc.get(k)
-            nv = band_nrm[i]
-            if v is None:
-                acc[k] = np.array(nv, dtype=np.float64)
-            else:
-                v += nv
-        for i, k in enumerate(keys):
-            v = acc[k]
-            ln = float(np.linalg.norm(v))
-            nor.append(tuple(float(x) for x in ((v / ln) if ln > 1e-12 else band_nrm[i])))
-        if not pos:
+        add_mesh([[q[0], q[1], z1] for q in flat_top], [[0.0, 0.0, 1.0]] * len(flat_top), t_top)
+        # 4) 底盖
+        rings_bot = level_rings[0]
+        t_bot, flat_bot = _bevel_cap_tris(rings_bot)
+        if len(t_bot) == 0:
             return None
-        idx = np.arange(len(pos), dtype=np.uint32).reshape(-1, 3)
-        res = Mesh(np.asarray(pos, dtype=np.float32), np.asarray(nor, dtype=np.float32), idx)
-        wt = check_watertight_any(res)
-        if not wt.get("watertight"):
+        t_bot = np.asarray(t_bot, dtype=np.int64)[:, [0, 2, 1]]
+        add_mesh([[q[0], q[1], z0] for q in flat_bot], [[0.0, 0.0, -1.0]] * len(flat_bot), t_bot)
+        all_pos = np.vstack(pos_np).astype(np.float32)
+        all_nor = np.vstack(nor_np).astype(np.float32)
+        idx = np.vstack(tris).astype(np.uint32)
+        if len(idx) == 0:
+            return None
+        p64 = all_pos.astype(np.float64)
+        v0, v1, v2 = p64[idx[:, 0]], p64[idx[:, 1]], p64[idx[:, 2]]
+        vol = float(np.sum(np.einsum("ij,ij->i", v0, np.cross(v1, v2))) / 6.0)
+        if vol < 0:
+            idx = idx[:, [0, 2, 1]].copy()
+            all_nor = -all_nor
+        res = Mesh(all_pos, all_nor, idx)
+        if not check_watertight_any(res).get("watertight"):
             return None
         return res
-    except Exception:
-        return None
+    except Exception as e:
+                return None
+
+
 
 
 def _mirror_z(mesh: Mesh, z_sum: float) -> Mesh:
@@ -399,7 +668,7 @@ def _extrude_beveled(geom, z0: float, z1: float, size: float, segments: int, pro
         return extrude_geom(geom, z0, z1)
     b_full = max(0.05, min(float(size), total * (0.45 if (front and back) else 0.9)))
     n = max(1, int(segments))
-    if profile != "round":
+    if profile == "chamfer":
         n = 1                                  # 直线斜切为连续平面：单段即精确，无需中间层
     polys = polygons_list(geom)
     if not polys:
@@ -514,10 +783,11 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
     curve_tol = float(params.get("curve_tol", 0.03))
     bv_on = bool(params.get("bevel_enabled", False))
     bv_size = max(0.1, float(params.get("bevel_size", 0.8)))
-    bv_segs = max(1, min(8, int(params.get("bevel_segments", 4))))
-    bv_profile = params.get("bevel_profile", "chamfer")
-    if bv_profile not in ("chamfer", "round"):
-        bv_profile = "chamfer"
+    bv_segs_manual = max(1, min(24, int(params.get("bevel_segments", 12))))
+    bv_auto = bool(params.get("bevel_auto_segments", True))
+    bv_profile = params.get("bevel_profile", "soft")
+    if bv_profile not in ("chamfer", "round", "soft"):
+        bv_profile = "soft"
     bv_where = params.get("bevel_where", "front")
     if bv_where not in ("front", "back", "both"):
         bv_where = "front"
@@ -528,6 +798,8 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
         if bv_size > lim:
             bv_clamped = True
             eff_b = max(0.1, lim)
+    bv_segs = bevel_effective_segments(eff_b, bv_segs_manual, bv_profile, bv_auto)
+    bv_layer = bevel_recommended_layer(eff_b)
 
     def letter_mesh(geo):
         if not bv_on:
@@ -580,6 +852,11 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
             res.issues.append(Issue("warning", "glyph_missing",
                                     f"字体“{finfo['name']}”缺少字符：{'、'.join(missing)}，已跳过。",
                                     hint="英文花体艺术字体通常只包含拉丁字母；中文请切换“艺术·中文”或中文系统字体。"))
+    if placed and params.get("arc_enabled") and not imp_path:
+        from .geom2d import apply_arc_layout
+        placed = apply_arc_layout(placed, float(params.get("arc_radius", 300.0) or 300.0),
+                                  params.get("arc_dir", "up"), row_gap=max(2.0, height * 0.12))
+
     if not placed:
         res.issues.append(Issue("error", "no_glyphs", "没有可建模的有效字形。", hint="请检查文字内容与字体是否匹配（英文花体需输入英文字母）。"))
         res.ok = False
@@ -722,10 +999,14 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
                                     hint="增大“最大连接跨度”或减小字间距/换更连贯的字体。"))
 
     if bv_on:
-        prof_name = "圆弧过渡" if bv_profile == "round" else "直线斜切"
+        prof_name = {"round": "圆弧过渡（真实 1/4 圆弧曲面）", "soft": "S 形柔弧（曲率连续超柔过渡）"}.get(bv_profile, "直线斜切（单段 45° 连续斜面）")
         where_name = {"front": "正面", "back": "背面", "both": "双面"}.get(bv_where, "正面")
-        res.issues.append(Issue("info", "bevel_info",
-                                f"已启用字体倒角：{prof_name}、尺寸 {eff_b:.1f} mm、{bv_segs} 段、位置 {where_name}。"))
+        _seg_txt = "1 段连续斜面" if bv_profile == "chamfer" else (f"{bv_segs} 段{'（自动平滑分段）' if bv_auto else '（手动分段）'}")
+        _msg = f"已启用字体倒角：{prof_name}、尺寸 {eff_b:.1f} mm、{_seg_txt}、位置 {where_name}。"
+        if bv_profile != "chamfer":
+            _msg += (f" 曲面为连续放样（非逐层阶梯），建议打印层高 ≤ {bv_layer:.2f} mm 并在切片软件开启「可变层高 / 自适应层高」，"
+                     f"可基本消除曲面层纹，边缘过渡更圆润、手感更舒服。")
+        res.issues.append(Issue("info", "bevel_info", _msg))
         if bv_clamped:
             res.issues.append(Issue("warning", "bevel_clamped",
                                     f"倒角尺寸 {bv_size:.1f} mm 接近/超过立体厚度 {thickness:.1f} mm 的允许范围，已自动限制为 {eff_b:.1f} mm。",
@@ -780,6 +1061,7 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
                  "parts": len([p for p in res.parts if p.printable]), "letters": len(res.letters),
                  "leds": 0, "mounts": 0, "mode": "整体合并" if combine else "逐字分件",
                  "backing": bk_on, "connectors": total_bridges,
-                 "bevel": {"enabled": bv_on, "size": round(eff_b, 2), "profile": bv_profile, "where": bv_where, "segments": bv_segs} if bv_on else None}
+                 "bevel": {"enabled": bv_on, "size": round(eff_b, 2), "profile": bv_profile, "where": bv_where,
+                           "segments": bv_segs, "auto_segments": bv_auto, "recommended_layer_mm": bv_layer} if bv_on else None}
     tick(1.0, "完成")
     return res

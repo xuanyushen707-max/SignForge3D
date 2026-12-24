@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QSplitter, QLab
 
 from .. import theme as th
 from .. import icons
+from .. import glass
 from ..widgets import show_toast
 from ..object_tree import ObjectTreePanel
 from ..param_panels import LetterParamsPanel
@@ -373,8 +374,13 @@ class ModelingPage(_ModelingBase):
         self.center = QWidget(self.splitter)
         cl = QVBoxLayout(self.center)
         cl.setContentsMargins(0, 0, 0, 0)
-        self.viewport = Viewport(self.center, show_controls=True)
-        cl.addWidget(self.viewport)
+        self.vp_frame = glass.GlassFrame(self.center)
+        fl = QVBoxLayout(self.vp_frame)
+        fl.setContentsMargins(8, 8, 8, 8)
+        fl.setSpacing(0)
+        self.viewport = Viewport(self.vp_frame, show_controls=True)
+        fl.addWidget(self.viewport)
+        cl.addWidget(self.vp_frame)
         self.empty_hint = EmptyHint(self.viewport)
         self.viewport.installEventFilter(self)
         self.panel = LetterParamsPanel(state, self.splitter)

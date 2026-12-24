@@ -1,6 +1,7 @@
 """SignForge 3D UI 端到端功能验证脚本（真实主窗口 + AppState 控制器）。用法：python tests/ui_e2e.py"""
 """端到端功能验证：通过真实控制器 + 主窗口对象执行交互流程。"""
 import os, sys, time, shutil, json, zipfile
+import numpy as _np
 sys.path.insert(0, r"D:\SignForge3D")
 os.chdir(r"D:\SignForge3D")
 from PySide6.QtWidgets import QApplication
@@ -576,6 +577,7 @@ check("立体字启用字体倒角（网格加密、体积变化、水密）",
 solid_panel = win.page_solid.panel
 check("字体倒角卡片与控件存在", "bevel" in solid_panel.cards and all(k in solid_panel._controls for k in ("bevel_enabled", "bevel_size", "bevel_profile", "bevel_segments", "bevel_where")))
 st.set_param("bevel_profile", "round", "倒角样式"); st.set_param("bevel_where", "both", "倒角位置")
+st.set_param("bevel_auto_segments", False, "关闭自动分段（手动 5 段）")
 st.set_param("bevel_size", 1.2, "倒角大小"); st.set_param("bevel_segments", 5, "倒角分段")
 res = wait_build(20000)
 _be = res.stats.get("bevel") or {}
@@ -775,7 +777,7 @@ st.set_param("bevel_enabled", True); st.set_param("bevel_profile", "chamfer"); s
 res = wait_build(20000)
 _zm = sorted(set(round(float(v), 2) for v in res.parts[0].mesh.positions[:, 2]))
 check("直线斜切为连续单段斜面（仅 3 层 z，无逐层阶梯）", res.ok and all(p.watertight for p in res.parts) and _zm == [0.0, 12.8, 14.0], str(_zm))
-st.set_param("bevel_profile", "round"); st.set_param("bevel_segments", 6); res = wait_build(20000)
+st.set_param("bevel_profile", "round"); st.set_param("bevel_auto_segments", False); st.set_param("bevel_segments", 6); res = wait_build(20000)
 _zmr = sorted(set(round(float(v), 2) for v in res.parts[0].mesh.positions[:, 2]))
 _mid = [z for z in _zmr if 12.8 < z < 14.0]
 check("圆弧过渡为连续曲面（倒角区 5 个中间 z 层，非阶梯）", res.ok and all(p.watertight for p in res.parts) and len(_mid) == 5, str(_zmr))
@@ -837,6 +839,189 @@ _d1 = float(_vp17._dist)
 check("文字变长后视图自动重新居中适配（模型保持居中）", res.ok and _d1 > _d0 * 1.15 and abs(float(_vp17._target[0])) < 1.0, f"dist {_d0:.0f}->{_d1:.0f} target_x={float(_vp17._target[0]):.1f}")
 st.set_param("text", "羽电", "恢复文字"); res = wait_build(20000)
 
+
+
+# ================================================================ v1.8：弧形排版 / 我的参数预设 / ZIP 导出包 / 耗材估算 / 液态玻璃 UI
+from app import glass as _glass
+from app.widgets import SegmentControl as _SegC
+from core import presets as _presets
+from core.export3mf import estimate_material as _est_mat
+from core.project import APP_VERSION as _AV18
+
+check("版本号升级为 v1.8.0", _AV18 == "1.8.0", _AV18)
+check("液态玻璃环境背景根容器已启用", win._root.__class__.__name__ == "AmbientWidget" and hasattr(_glass, "paint_glass") and hasattr(_glass, "paint_ambient"))
+check("液态玻璃主题令牌完整（深/浅色均含环境光斑令牌）",
+      all(hasattr(theme.DARK, k) and hasattr(theme.LIGHT, k) for k in ("orb1", "orb2", "orb3", "orb4", "ambient_top", "ambient_mid", "ambient_bot")))
+
+# 1) 弧形排版：发光字 & 立体字 + 面板控件
+st.new_document("letters"); res = wait_build(20000)
+_lp = win.page_modeling.panel
+check("发光字面板新增弧形排版控件（开关 / 半径 / 方向）",
+      all(k in _lp._controls for k in ("arc_enabled", "arc_radius", "arc_dir")) and isinstance(_lp._controls.get("arc_dir"), _SegC))
+st.set_param("text", "招牌字", "弧形测试文字")
+st.set_param("arc_enabled", True, "启用弧形排版")
+st.set_param("arc_radius", 260.0, "弧形半径")
+_seg_arc = _lp._controls["arc_dir"]
+_seg_arc.setCurrent("up", emit=True)
+res = wait_build(25000)
+_ys = [l["y"] for l in res.letters] if res is not None else []
+check("发光字弧形排版（上拱）：中间字高于两侧且水密",
+      res is not None and res.ok and len(res.letters) == 3 and all(p.watertight for p in res.parts if p.printable) and _ys[1] > _ys[0] + 5 and _ys[1] > _ys[2] + 5,
+      str(_ys) + str([(i.level, i.code) for i in (res.issues if res else []) if i.level == "error"][:3]))
+_seg_arc.setCurrent("down", emit=True)
+res = wait_build(25000)
+_ys2 = [l["y"] for l in res.letters] if res is not None else []
+check("发光字弧形排版（下拱）：中间字低于两侧且水密",
+      res is not None and res.ok and len(res.letters) == 3 and all(p.watertight for p in res.parts if p.printable) and _ys2[1] < _ys2[0] - 5 and _ys2[1] < _ys2[2] - 5,
+      str(_ys2))
+st.set_param("arc_enabled", False); st.set_param("text", "羽电"); res = wait_build(20000)
+check("关闭弧形排版恢复水平排布", res is not None and res.ok and abs(res.letters[0]["y"] - res.letters[1]["y"]) < 1e-6)
+st.new_document("solid"); wait_build(20000)
+_sp = win.page_solid.panel
+check("立体字面板新增弧形排版控件", all(k in _sp._controls for k in ("arc_enabled", "arc_radius", "arc_dir")))
+st.set_param("arc_enabled", True); st.set_param("arc_radius", 240.0); res = wait_build(30000)
+check("立体字弧形排版生成水密模型", res is not None and res.ok and res.size[1] > 70.0 and all(p.watertight for p in res.parts), str(res.size if res else None))
+st.set_param("arc_enabled", False); res = wait_build(25000)
+
+# 2) 我的参数预设：保存 / 应用 / 删除 + 面板预设栏
+st.new_document("letters"); res = wait_build(20000)
+_preset_name = "E2E 测试预设"
+try:
+    _presets.delete_preset(next((p["id"] for p in _presets.list_presets("letters") if p.get("name") == _preset_name), ""))
+except Exception:
+    pass
+st.set_param("height", 96.0, "预设字高"); st.set_param("wall", 3.0, "预设壁厚"); res = wait_build(25000)
+_rec = st.save_preset(_preset_name)
+check("保存参数预设并写入本地 presets.json", bool(_rec.get("id")) and os.path.exists(_presets.presets_file()) and any(p["id"] == _rec["id"] for p in st.list_presets("letters")))
+check("面板预设栏下拉框自动刷新", _lp.preset_combo.count() >= 2 and any(_lp.preset_combo.itemText(i) == _preset_name for i in range(_lp.preset_combo.count())))
+st.set_param("height", 128.0, "改回较大字高"); st.set_param("wall", 2.4, "改回壁厚"); res = wait_build(25000)
+_applied = st.apply_preset(_rec["id"]); res = wait_build(25000)
+check("应用预设恢复参数并自动重建模型", _applied and abs(st.params["height"] - 96.0) < 1e-6 and abs(st.params["wall"] - 3.0) < 1e-6 and res is not None and res.ok and abs(res.size[1] - 96.0) < 1.0, f"h={st.params.get('height')} wall={st.params.get('wall')} size={res.size if res else None}")
+check("应用预设可撤销", st.can_undo())
+_okdel = st.delete_preset(_rec["id"])
+check("删除预设并从下拉框移除", _okdel and all(p["id"] != _rec["id"] for p in st.list_presets("letters")) and all(_lp.preset_combo.itemText(i) != _preset_name for i in range(_lp.preset_combo.count())))
+
+# 3) 耗材估算 + ZIP 导出包
+_est = _est_mat(res)
+check("耗材估算（PLA 体积 / 重量 / 线材长度）", _est["parts_count"] >= 2 and _est["total_weight_g"] > 10 and _est["total_filament_m"] > 1 and _est["material"] == "PLA")
+_dlg18 = ExportDialog(st, win)
+check("导出对话框新增 ZIP 打包选项与耗材估算提示",
+      hasattr(_dlg18, "tg_zip") and _dlg18.options().get("zip") is False and "耗材估算" in _dlg18.lbl_est.text() and " g" in _dlg18.lbl_est.text(),
+      _dlg18.lbl_est.text()[:80])
+_dlg18.tg_zip.setChecked(True)
+check("导出对话框 ZIP 选项可切换", _dlg18.options().get("zip") is True)
+_dlg18.close()
+_zip_dir = os.path.join(out_dir, "zip_bundle_test"); os.makedirs(_zip_dir, exist_ok=True)
+_rep18 = st.export_document(_zip_dir, "v18_测试", {"assembly_3mf": True, "flat_3mf": False, "stl": True, "manifest": True, "dxf": True, "zip": True})
+_zp18 = _rep18.get("zip") or ""
+_zip_ok18 = False; _zip_names = []
+if _zp18 and os.path.isfile(_zp18):
+    with zipfile.ZipFile(_zp18) as _zf:
+        _zip_ok18 = _zf.testzip() is None
+        _zip_names = _zf.namelist()
+check("导出 ZIP 打包成功且校验完整（含 3MF / STL / 清单 / DXF）",
+      _rep18.get("ok") and os.path.basename(_zp18) == "v18_测试_导出包.zip" and _zip_ok18
+      and any(n.endswith(".3mf") for n in _zip_names) and any(n.endswith(".stl") for n in _zip_names)
+      and any(n.endswith(".json") for n in _zip_names) and any(n.endswith(".dxf") for n in _zip_names),
+      str(os.path.basename(_zp18)) + " n=" + str(len(_zip_names)))
+_m18 = json.load(open(os.path.join(_zip_dir, "v18_测试_颜色部件清单.json"), encoding="utf-8"))
+check("颜色清单写入耗材估算字段", "estimate" in _m18 and _m18["estimate"].get("total_weight_g", 0) > 0 and all("weight_g" in p for p in _m18["parts"]))
+
+# 4) 液态玻璃 UI：深浅主题一键切换不报错，面板/导航/视口外框均为玻璃组件
+_cur_dark = theme.theme().dark
+st.toggle_theme(); pump(300)
+_light_ok = theme.theme().dark is False and theme.theme().name == "light"
+st.toggle_theme(); pump(300)
+_dark_ok = theme.theme().dark is True and theme.theme().name == "dark"
+check("液态玻璃深色 / 浅色主题一键切换正常", _cur_dark and _light_ok and _dark_ok)
+check("建模页玻璃组件齐全（对象树 / 参数面板 / 视口外框 / 左侧面板）",
+      hasattr(win.page_modeling, "vp_frame") and hasattr(win.page_modeling.tree, "paintEvent")
+      and win.page_modeling.tree.__class__.__name__ == "ObjectTreePanel"
+      and all(hasattr(getattr(win, "page_" + nm), "vp_frame") for nm in ("solid", "signs", "classplate", "box")))
+check("玻璃材质工具可独立绘制（paint_glass / AmbientWidget / GlassPanel / GlassFrame）",
+      all(hasattr(_glass, n) for n in ("paint_glass", "paint_ambient", "AmbientWidget", "GlassPanel", "GlassFrame")))
+# 5) 输入框文字对齐跟随（修复“输入文字老是靠左”）
+st.new_document("letters"); res = wait_build(20000)
+_le = win.page_modeling.panel.text_edit
+
+
+def _align_of(ed):
+    al = ed.document().defaultTextOption().alignment()
+    if al & _Qt.AlignmentFlag.AlignHCenter:
+        return "center"
+    if al & _Qt.AlignmentFlag.AlignRight:
+        return "right"
+    if al & _Qt.AlignmentFlag.AlignLeft:
+        return "left"
+    return str(al)
+
+
+check("发光字输入框默认居中显示（不再总是靠左）", _align_of(_le) == "center", _align_of(_le))
+st.set_param("align", "left", "左对齐"); pump(150)
+_la = _align_of(_le)
+st.set_param("align", "right", "右对齐"); pump(150)
+_ra = _align_of(_le)
+st.set_param("align", "center", "居中"); pump(150)
+_ca = _align_of(_le)
+check("发光字输入框对齐随对齐方式切换（左 / 右 / 居中）", _la == "left" and _ra == "right" and _ca == "center", f"{_la}/{_ra}/{_ca}")
+st.new_document("solid"); res = wait_build(20000)
+_se = win.page_solid.panel.text_edit
+check("立体字输入框默认居中", _align_of(_se) == "center", _align_of(_se))
+st.set_param("align", "right"); pump(150)
+_sr = _align_of(_se)
+st.set_param("align", "center"); pump(150)
+check("立体字输入框对齐随对齐方式切换", _sr == "right" and _align_of(_se) == "center", _sr)
+
+# 6) 倒角升级：S 形柔弧 / 圆弧自动平滑分段 / 带孔字形也完整倒角 / 解析平滑法线 / 打印建议
+st.new_document("solid"); res = wait_build(20000)
+_bb = st.params
+check("倒角默认：S 形柔弧 + 自动平滑分段", _bb.get("bevel_profile") == "soft" and _bb.get("bevel_auto_segments") is True
+      and "bevel_auto_segments" in solid_panel._controls)
+st.set_param("bevel_enabled", True); st.set_param("bevel_size", 1.2); st.set_param("bevel_where", "front")
+_bb = st.params
+# 默认文字 Dream（Great Vibes，含 2 孔字形 D）——所有字均应完整倒角（无直边回退）
+res = wait_build(40000)
+_be = res.stats.get("bevel") or {}
+_zc = [len(set(round(float(v), 2) for v in pt.mesh.positions[:, 2])) for pt in res.parts] if res is not None else []
+_msg_be = next((i.message for i in (res.issues if res else []) if i.code == "bevel_info"), "")
+check("S 形柔弧倒角：自动分段 + 水密 + 全部字形（含带 2 孔的 D）完整倒角无回退",
+      res is not None and res.ok and all(pt.watertight for pt in res.parts) and _be.get("profile") == "soft"
+      and _be.get("auto_segments") is True and _be.get("segments", 0) >= 12 and min(_zc) >= 12 and len(res.parts) == 5,
+      f"be={_be} z={_zc}")
+check("倒角打印建议：推荐层高与「可变层高」去层纹提示", _be.get("recommended_layer_mm") == 0.1 and "可变层高" in _msg_be and "层纹" in _msg_be, _msg_be[:80])
+# 解析平滑法线：单位长度 + 中间角度连续分布
+_pt0 = res.parts[0].mesh
+_nr = _pt0.normals.astype(float)
+_nlen_ok = bool(_np.allclose(_np.linalg.norm(_nr, axis=1), 1.0, atol=2e-3))
+_nz = _nr[:, 2]
+check("倒角带解析平滑法线（法线归一且连续分布，无棱线硬边）",
+      _nlen_ok and float(_np.mean((_nz > 0.15) & (_nz < 0.85))) > 0.15 and float(_nz.max()) > 0.98,
+      f"unit={_nlen_ok} mid={float(_np.mean((_nz > 0.15) & (_nz < 0.85))):.2f}")
+check("倒角卡片提示含真实连续倒角与打印建议", "真实连续倒角" in solid_panel.bevel_tip.text() and "可变层高" in solid_panel.bevel_tip.text(), solid_panel.bevel_tip.text()[:60])
+# 自动分段的显隐逻辑
+check("自动分段开启时隐藏手动分段行", solid_panel.bevel_seg_slider.isHidden())
+# 切换圆弧过渡：自动分段增加
+st.set_param("bevel_profile", "round", "切换圆弧"); res = wait_build(45000)
+_be2 = res.stats.get("bevel") or {}
+_zr = sorted(set(round(float(v), 2) for v in res.parts[0].mesh.positions[:, 2]))
+check("圆弧过渡（自动分段）：段数增加且连续 z 层更多、水密",
+      res.ok and all(pt.watertight for pt in res.parts) and _be2.get("profile") == "round" and _be2.get("segments") >= 16
+      and len(_zr) >= _be2.get("segments", 0) and float(_np.mean((_np.abs(res.parts[0].mesh.normals[:, 2]) > 0.15) & (_np.abs(res.parts[0].mesh.normals[:, 2]) < 0.85))) > 0.15,
+      f"be={_be2} zlevels={len(_zr)}")
+# 关闭自动分段 → 手动分段可见并生效
+st.set_param("bevel_auto_segments", False, "关闭自动分段"); st.set_param("bevel_segments", 8, "手动 8 段"); st.set_param("bevel_size", 1.5)
+res = wait_build(40000)
+_be3 = res.stats.get("bevel") or {}
+check("关闭自动分段后手动分段生效且分段行显示", (not solid_panel.bevel_seg_slider.isHidden()) and _be3.get("segments") == 8 and _be3.get("auto_segments") is False and res.ok,
+      f"be={_be3} hidden={solid_panel.bevel_seg_slider.isHidden()}")
+# 直线斜切仍为 1 段连续斜面
+st.set_param("bevel_profile", "chamfer"); res = wait_build(30000)
+_be4 = res.stats.get("bevel") or {}
+_zch = sorted(set(round(float(v), 2) for v in res.parts[0].mesh.positions[:, 2]))
+check("直线斜切恒为 1 段连续斜面（3 层 z）", _be4.get("segments") == 1 and len(_zch) == 3 and res.ok and all(pt.watertight for pt in res.parts), f"be={_be4} z={_zch}")
+st.set_param("bevel_profile", "soft"); st.set_param("bevel_auto_segments", True); st.set_param("bevel_size", 1.2); st.set_param("bevel_enabled", False)
+res = wait_build(25000)
+st.new_document("letters"); res = wait_build(20000)
 
 print(f"\n==== RESULT: {ok_count} passed, {len(fail)} failed ====")
 if fail:

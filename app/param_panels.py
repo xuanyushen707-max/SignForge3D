@@ -4,13 +4,14 @@ from __future__ import annotations
 import os
 import shutil
 
-from PySide6.QtCore import Qt, Signal, QTimer, QPoint
-from PySide6.QtGui import QFontMetrics
+from PySide6.QtCore import Qt, Signal, QTimer, QPoint, QRectF
+from PySide6.QtGui import QFontMetrics, QPainter
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QLineEdit, QPlainTextEdit,
-                               QFileDialog, QSizePolicy, QPushButton)
+                               QFileDialog, QSizePolicy, QPushButton, QInputDialog, QMessageBox)
 
 from . import theme as th
 from . import icons
+from . import glass
 from .widgets import (FluentButton, IconButton, ToggleSwitch, FluentSlider, NumberBox, FluentComboBox,
                       SegmentControl, CollapsibleCard, ColorPickerButton, ParamSlider, ScrollPanel, Divider,
                       make_field_row, make_toggle_row, show_toast)
@@ -47,7 +48,7 @@ class _BasePanel(QWidget):
 
     def _build_shell(self):
         self.setObjectName("paramPanel")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
         self.setMinimumWidth(336)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -71,6 +72,25 @@ class _BasePanel(QWidget):
         root.addWidget(header)
         line = QFrame(self); line.setFixedHeight(1); line.setObjectName("ppLine")
         root.addWidget(line)
+        # ---- 我的参数预设栏
+        pbar = QWidget(self); pbar.setObjectName("presetBar")
+        pl = QHBoxLayout(pbar); pl.setContentsMargins(10, 8, 8, 2); pl.setSpacing(6)
+        self.preset_combo = FluentComboBox([], pbar, height=30)
+        self.preset_combo.setToolTip("选择并应用已保存的参数预设（按当前模型类型保存）")
+        self.preset_combo.setMinimumWidth(140)
+        pl.addWidget(self.preset_combo, 1)
+        self.btn_preset_save = IconButton("save", "保存当前参数为预设", 30, 15, parent=pbar)
+        self.btn_preset_save.clicked.connect(self._on_save_preset)
+        pl.addWidget(self.btn_preset_save)
+        self.btn_preset_del = IconButton("trash", "删除当前选中的预设", 30, 15, parent=pbar)
+        self.btn_preset_del.clicked.connect(self._on_delete_preset)
+        pl.addWidget(self.btn_preset_del)
+        root.addWidget(pbar)
+        self._preset_ids: list[str] = []
+        self.preset_combo.currentIndexChanged.connect(self._on_preset_picked)
+        if hasattr(self.state, "presetsChanged"):
+            self.state.presetsChanged.connect(self._reload_presets)
+        self._reload_presets()
         # 滚动区
         self.scroll_outer = QWidget(self)
         ol = QVBoxLayout(self.scroll_outer)
@@ -83,10 +103,79 @@ class _BasePanel(QWidget):
 
     def _sync_theme(self):
         t = th.theme()
-        self.setStyleSheet(f"#paramPanel {{ background: {t.bg2}; border-left: 1px solid {t.border}; }}"
+        self.setStyleSheet(f"#paramPanel {{ background: transparent; border: none; }}"
                            f"#ppTitle {{ color: {t.text}; background: transparent; }}"
                            f"#ppCtx {{ color: {t.accent}; background: transparent; }}"
-                           f"#ppLine {{ background: {t.border}; }}")
+                           f"#ppLine {{ background: {th.rgba(t.border_strong, 0.55)}; }}"
+                           f"#presetBar {{ background: transparent; }}")
+        self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        glass.paint_glass(p, QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0), 20.0, th.theme(), tone="panel")
+        p.end()
+
+    def _reload_presets(self, *args):
+        if not hasattr(self, "preset_combo"):
+            return
+        try:
+            presets = self.state.list_presets(self.state.kind)
+        except Exception:
+            presets = []
+        self._preset_ids = [p["id"] for p in presets]
+        self.preset_combo.blockSignals(True)
+        self.preset_combo.clear()
+        self.preset_combo.addItem("应用预设…")
+        for p in presets:
+            self.preset_combo.addItem(str(p.get("name", "预设")))
+        self.preset_combo.setCurrentIndex(0)
+        self.preset_combo.blockSignals(False)
+
+    def _on_preset_picked(self, idx: int):
+        if idx <= 0 or idx - 1 >= len(self._preset_ids):
+            return
+        name = self.preset_combo.currentText()
+        ok = self.state.apply_preset(self._preset_ids[idx - 1])
+        if ok:
+            show_toast(self.window(), f"已应用参数预设：{name}", "success", 2200)
+        else:
+            show_toast(self.window(), "预设与当前模型类型不匹配或已不存在。", "warning", 2400)
+            self._reload_presets()
+
+    def _on_save_preset(self):
+        default_name = f"{self.state.doc.get('name', '') or '当前'} 预设"
+        name, ok = QInputDialog.getText(self, "保存参数预设", "预设名称（同名将覆盖）：", text=default_name)
+        if not ok:
+            return
+        name = (name or "").strip()
+        if not name:
+            show_toast(self.window(), "预设名称不能为空。", "warning", 2200)
+            return
+        rec = self.state.save_preset(name)
+        self._reload_presets()
+        try:
+            i = self._preset_ids.index(rec["id"])
+            self.preset_combo.blockSignals(True)
+            self.preset_combo.setCurrentIndex(i + 1)
+            self.preset_combo.blockSignals(False)
+        except Exception:
+            pass
+        show_toast(self.window(), f"已保存参数预设：{rec['name']}", "success", 2200)
+
+    def _on_delete_preset(self):
+        idx = self.preset_combo.currentIndex()
+        if idx <= 0 or idx - 1 >= len(self._preset_ids):
+            show_toast(self.window(), "请先在下拉框中选择要删除的预设。", "warning", 2200)
+            return
+        pid = self._preset_ids[idx - 1]
+        name = self.preset_combo.currentText()
+        ret = QMessageBox.question(self, "删除预设", f"确定删除预设「{name}」吗？",
+                                   QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if ret != QMessageBox.StandardButton.Yes:
+            return
+        self.state.delete_preset(pid)
+        self._reload_presets()
 
     def _reset_all(self):
         self.state.reset_all_params()
@@ -160,6 +249,19 @@ class _BasePanel(QWidget):
         if self._syncing:
             return
         self.state.set_color_global(path, color, f"修改{label}")
+
+    def _sync_text_align(self):
+        """让文字输入框的文本对齐方式跟随“对齐方式”参数（居中 / 左对齐 / 右对齐），默认居中。"""
+        ed = getattr(self, "text_edit", None)
+        if ed is None:
+            return
+        align = str(self.state.get_param("align", "center") or "center")
+        flag = {"left": Qt.AlignmentFlag.AlignLeft, "right": Qt.AlignmentFlag.AlignRight}.get(align, Qt.AlignmentFlag.AlignHCenter)
+        opt = ed.document().defaultTextOption()
+        if opt.alignment() != flag:
+            opt.setAlignment(flag)
+            ed.document().setDefaultTextOption(opt)
+            ed.viewport().update()
 
     # ---- 同步
     def sync(self, *args):
@@ -245,6 +347,7 @@ class LetterParamsPanel(_BasePanel):
         ed.setStyleSheet(self._edit_qss())
         ed.textChanged.connect(self._on_text_changed)
         self._controls["text"] = ed
+        self.text_edit = ed
         card.add_widget(ed)
         # 字体 + 导入
         row = QWidget(card); rl = QHBoxLayout(row); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(6)
@@ -264,6 +367,13 @@ class LetterParamsPanel(_BasePanel):
         seg.changed.connect(lambda k: (not self._syncing) and st.set_param("align", k, "修改对齐方式", debounce=30))
         self._controls["align"] = seg
         card.add_widget(seg)
+        # ---- 弧形排版（上拱 / 下拱）
+        self.bind_toggle(card, "arc_enabled", "弧形排版", "每个字沿圆弧旋转排布（上拱 / 下拱），适合拱形门头与招牌；每行文字独立成弧")
+        self.bind_slider(card, "arc_radius", "弧形半径", 80, 2000, 10, 0, "mm", "半径越小弧度越弯；建议不小于该行文字总宽的一半")
+        seg_arc = SegmentControl([("up", "上拱（中间高）"), ("down", "下拱（中间低）")], st.params.get("arc_dir", "up"), card)
+        seg_arc.changed.connect(lambda k: (not self._syncing) and st.set_param("arc_dir", k, "切换弧形方向", debounce=20))
+        self._controls["arc_dir"] = seg_arc
+        card.add_widget(seg_arc)
         # ---- 图纸导入自动生成（DXF）
         row_o = QWidget(card); ol = QHBoxLayout(row_o); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(6)
         self.btn_outline = FluentButton("导入 DXF 图纸自动生成…", "secondary", "import", row_o, height=30)
@@ -496,8 +606,10 @@ class LetterParamsPanel(_BasePanel):
 
     def _edit_qss(self):
         t = th.theme()
-        return (f"QPlainTextEdit {{ background: {t.field}; color: {t.text}; border: 1px solid {t.border}; border-radius: 7px; "
-                f"padding: 6px 8px; font-size: 13px; selection-background-color: {t.accent}; }} "
+        bg = th.rgba("#FFFFFF", 0.065 if t.dark else 0.78)
+        bd = th.rgba("#FFFFFF", 0.15 if t.dark else 0.35)
+        return (f"QPlainTextEdit {{ background: {bg}; color: {t.text}; border: 1px solid {bd}; border-radius: 12px; "
+                f"padding: 7px 9px; font-size: 13px; selection-background-color: {t.accent}; }} "
                 f"QPlainTextEdit:focus {{ border: 1px solid {t.accent}; }}")
 
     # ------------------------------------------------------------ 字体
@@ -563,6 +675,8 @@ class LetterParamsPanel(_BasePanel):
             self._sync_dynamic()
         if path == "printer_id":
             self._refresh_print_info()
+        if path == "align":
+            self._sync_text_align()
         if path in ("import_outline", "import_outline_name"):
             self._sync_outline()
 
@@ -791,6 +905,7 @@ class LetterParamsPanel(_BasePanel):
         if self.state.kind != "letters":
             return
         self._sync_outline()
+        self._sync_text_align()
         t = th.theme()
         st = self.state
         p = st.params
