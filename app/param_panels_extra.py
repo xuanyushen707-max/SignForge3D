@@ -55,9 +55,14 @@ class SolidParamsPanel(_BasePanel):
         self._controls["text"] = ed
         self.text_edit = ed
         card.add_widget(ed)
-        self.font_combo = FluentComboBox([], card)
-        self.font_combo.setMinimumWidth(170)
-        card.add_widget(make_field_row("字体", self.font_combo, "也可在左侧“艺术字体”字库中点击预览卡片切换", parent=card))
+        frow = QWidget(card); frl = QHBoxLayout(frow); frl.setContentsMargins(0, 0, 0, 0); frl.setSpacing(6)
+        self.font_combo = FluentComboBox([], frow)
+        self.font_combo.setMinimumWidth(150)
+        frl.addWidget(self.font_combo, 1)
+        btn_lib = IconButton("search", "本地字库（浏览本机已安装字体，搜索 / 预览 / 字符检测）…", 32, 16, parent=frow)
+        btn_lib.clicked.connect(self._pick_local_font)
+        frl.addWidget(btn_lib)
+        card.add_widget(make_field_row("字体", frow, "也可在左侧“艺术字体”字库或本地字库中选择字体", parent=card))
         self.font_combo.currentIndexChanged.connect(self._on_font_changed)
         self._reload_fonts()
         self._adv_seg = SegmentControl([("1", "按字体步进（连笔衔接）"), ("0", "按外框等距（分字独立）")],
@@ -82,6 +87,10 @@ class SolidParamsPanel(_BasePanel):
         seg_arc.changed.connect(lambda k: (not self._syncing) and st.set_param("arc_dir", k, "切换弧形方向", debounce=20))
         self._controls["arc_dir"] = seg_arc
         card.add_widget(seg_arc)
+        # ---- 尖角字风格（外轮廓凸角拉出尖角）
+        self.bind_toggle(card, "sharp_enabled", "尖角字风格（锐角）",
+                         "把每个字外轮廓的凸角沿角平分线向外拉出尖角（笔画弧线与内孔保持原样），做出锐利硬朗的尖角字效果")
+        self.bind_slider(card, "sharp_length", "尖角长度", 0.5, 8.0, 0.1, 1, "mm", "尖角伸出长度；建议 2–5 mm，过长时细尖角可能不易打印")
         # ---- 图纸导入自动生成（DXF）
         row_o = QWidget(card); ol = QHBoxLayout(row_o); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(6)
         self.btn_outline = FluentButton("导入 DXF 图纸自动生成…", "secondary", "import", row_o, height=30)
@@ -180,7 +189,7 @@ class SolidParamsPanel(_BasePanel):
 
     # ------------------------------------------------------------------
     def _reload_fonts(self):
-        fonts = list_fonts()
+        fonts = list_fonts(include_local=True)
         self._fonts = fonts
         self.font_combo.blockSignals(True)
         self.font_combo.clear()
@@ -505,7 +514,7 @@ class ClassplateParamsPanel(_BasePanel):
         card.add_widget(b_exp)
 
     def _reload_fonts(self):
-        fonts = list_fonts()
+        fonts = list_fonts(include_local=True)
         self._fonts = fonts
         self.font_combo.blockSignals(True)
         self.font_combo.clear()
@@ -750,7 +759,7 @@ class BoxParamsPanel(_BasePanel):
 
     # ------------------------------------------------------------------
     def _reload_fonts(self):
-        fonts = list_fonts()
+        fonts = list_fonts(include_local=True)
         self._fonts = fonts
         self.font_combo.blockSignals(True)
         self.font_combo.clear()

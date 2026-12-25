@@ -130,6 +130,8 @@ def default_letter_params() -> dict:
         "arc_enabled": False,
         "arc_radius": 300.0,
         "arc_dir": "up",
+        "sharp_enabled": False,
+        "sharp_length": 3.0,
         "scale": 1.0,
         "depth": 32.0,
         "wall": 2.4,
@@ -510,6 +512,19 @@ def build_letters(params: dict, printer: dict | None = None,
         for pl in placed:
             pl["geom"] = affinity.scale(pl["geom"], xfact=s, yfact=s, origin=(0, 0))
             pl["x"] *= s; pl["y"] *= s; pl["w"] *= s; pl["h"] *= s
+
+    if params.get("sharp_enabled") and placed:
+        from .geom2d import apply_sharp_corners
+        L_sh = max(0.2, min(12.0, float(params.get("sharp_length", 3.0) or 3.0)))
+        for pl in placed:
+            ng = apply_sharp_corners(pl["geom"], L_sh)
+            if ng is not None and not ng.is_empty:
+                pl["geom"] = ng
+                x0, y0, x1, y1 = ng.bounds
+                pl["x"] = (x0 + x1) / 2.0; pl["y"] = (y0 + y1) / 2.0
+                pl["w"] = x1 - x0; pl["h"] = y1 - y0
+        res.issues.append(Issue("info", "sharp_style",
+                                f"已启用尖角字风格：外轮廓凸角向外拉出 {L_sh:.1f} mm 尖角（笔画弧线与内孔保持原样）。"))
 
     if not placed:
         res.issues.append(Issue("error", "no_glyphs", "没有可建模的有效字形。", hint="请检查文字内容与字体是否支持。"))

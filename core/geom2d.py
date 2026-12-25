@@ -145,3 +145,70 @@ def apply_arc_layout(placed: list[dict], radius: float, direction: str = "up", r
         result.append(ng)
     result.sort(key=lambda g: g.pop("_idx"))
     return result
+
+
+def _spike_ring(ring: list[tuple[float, float]], length: float, min_turn_deg: float = 26.0):
+    """把环上足够尖的凸角沿外角平分线向外拉出尖角（返回新顶点表）。"""
+    n = len(ring)
+    if n < 3:
+        return ring
+    out = []
+    min_turn = math.radians(max(1.0, min_turn_deg))
+    for i in range(n):
+        px, py = ring[(i - 1) % n]
+        cx, cy = ring[i]
+        nx, ny = ring[(i + 1) % n]
+        e1x, e1y = cx - px, cy - py
+        e2x, e2y = nx - cx, ny - cy
+        l1 = math.hypot(e1x, e1y)
+        l2 = math.hypot(e2x, e2y)
+        if l1 < 1e-9 or l2 < 1e-9:
+            out.append((cx, cy))
+            continue
+        u1x, u1y = e1x / l1, e1y / l1
+        u2x, u2y = e2x / l2, e2y / l2
+        cross = u1x * u2y - u1y * u2x
+        dot = max(-1.0, min(1.0, u1x * u2x + u1y * u2y))
+        turn = math.atan2(cross, dot)
+        # 仅外凸角（环按逆时针，cross>0）且转角达到阈值 → 拉出尖角
+        if cross > 0 and turn >= min_turn:
+            n1x, n1y = -u1y, u1x      # 左法线（指向内部）
+            n2x, n2y = -u2y, u2x
+            bx, by = n1x + n2x, n1y + n2y
+            bl = math.hypot(bx, by)
+            if bl > 1e-6:
+                ox, oy = -bx / bl, -by / bl    # 外向角平分线
+                # 转角越尖，尖角略长（0.65~1.0 倍，限制 1.0）
+                scale = min(1.0, max(0.65, math.sin(turn * 0.5) * 1.1))
+                out.append((cx + ox * length * scale, cy + oy * length * scale))
+                continue
+        out.append((cx, cy))
+    return out
+
+
+def apply_sharp_corners(geom, length: float, min_turn_deg: float = 26.0):
+    """尖角字风格：将字形（Multi）Polygon 外轮廓的凸角沿外角平分线拉出尖角；内孔与圆滑弧线保持不变。"""
+    L = float(length or 0.0)
+    if geom is None or geom.is_empty or L <= 1e-6:
+        return geom
+    out = []
+    for poly in polygons_list(geom):
+        try:
+            ext = [(float(x), float(y)) for x, y in list(poly.exterior.coords)[:-1]]
+            # 统一外轮廓为逆时针（保证 cross>0 为外凸角）
+            if sum(ext[i][0] * ext[(i + 1) % len(ext)][1] - ext[(i + 1) % len(ext)][0] * ext[i][1] for i in range(len(ext))) < 0:
+                ext.reverse()
+            ext2 = _spike_ring(ext, L, min_turn_deg)
+            holes = [[(float(x), float(y)) for x, y in list(r.coords)[:-1]] for r in poly.interiors]
+            np_ = Polygon(ext2, holes)
+            if not np_.is_valid:
+                np_ = polygonal(np_.buffer(0))
+            if np_.is_empty or np_.area <= poly.area * 0.9:
+                out.append(poly)
+            else:
+                out.append(np_)
+        except Exception:
+            out.append(poly)
+    if not out:
+        return geom
+    return unary_union(out) if len(out) > 1 else out[0]

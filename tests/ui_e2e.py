@@ -848,7 +848,7 @@ from core import presets as _presets
 from core.export3mf import estimate_material as _est_mat
 from core.project import APP_VERSION as _AV18
 
-check("版本号升级为 v1.8.0", _AV18 == "1.8.0", _AV18)
+check("版本号升级为 v1.9.0", _AV18 == "1.9.0", _AV18)
 check("液态玻璃环境背景根容器已启用", win._root.__class__.__name__ == "AmbientWidget" and hasattr(_glass, "paint_glass") and hasattr(_glass, "paint_ambient"))
 check("液态玻璃主题令牌完整（深/浅色均含环境光斑令牌）",
       all(hasattr(theme.DARK, k) and hasattr(theme.LIGHT, k) for k in ("orb1", "orb2", "orb3", "orb4", "ambient_top", "ambient_mid", "ambient_bot")))
@@ -1027,6 +1027,60 @@ _zch = sorted(set(round(float(v), 2) for v in res.parts[0].mesh.positions[:, 2])
 check("直线斜切恒为 1 段连续斜面（3 层 z）", _be4.get("segments") == 1 and len(_zch) == 3 and res.ok and all(pt.watertight for pt in res.parts), f"be={_be4} z={_zch}")
 st.set_param("bevel_profile", "soft"); st.set_param("bevel_auto_segments", True); st.set_param("bevel_size", 1.2); st.set_param("bevel_enabled", False)
 res = wait_build(25000)
+# 7) 本地字库（系统已安装字体）+ 尖角字风格
+from core import fonts as _fonts
+for _ in range(120):
+    if any(f.get("local") for f in win.page_modeling.panel._fonts):
+        break
+    pump(100)
+_lp_fonts = win.page_modeling.panel._fonts
+check("本地字库后台预热完成并自动刷新字体下拉（含本地字库条目）",
+      any(f.get("local") for f in _lp_fonts) and win.page_modeling.panel.font_combo.count() == len(_lp_fonts),
+      f"n={len(_lp_fonts)} local={sum(1 for f in _lp_fonts if f.get('local'))} combo={win.page_modeling.panel.font_combo.count()}")
+_loc_fonts = [f for f in _lp_fonts if f.get("local")]
+check("本地字库条目完整（中文 + 英文、路径有效、ID 唯一）",
+      len(_loc_fonts) >= 5 and any(f.get("cjk") for f in _loc_fonts) and any(not f.get("cjk") for f in _loc_fonts)
+      and len({f["id"] for f in _loc_fonts}) == len(_loc_fonts) and all(os.path.isfile(f["path"]) for f in _loc_fonts),
+      f"local={len(_loc_fonts)}")
+check("立体字面板字体下拉与本地字库按钮就绪", win.page_solid.panel.font_combo.count() == len(_lp_fonts)
+      and hasattr(win.page_solid, "btn_local_fonts") and any(f.get("local") for f in win.page_solid.panel._fonts)
+      and hasattr(win.page_modeling.panel, "_pick_local_font"))
+from app.font_dialog import LocalFontDialog as _LFD
+_dlg_f = _LFD(current_id="msyhbd.ttc#0", parent=win)
+_dlg_all = _dlg_f.fonts()
+check("本地字库对话框：加载全部字体并默认选中当前字体", len(_dlg_all) >= len(_lp_fonts) and _dlg_f.selected_font() is not None
+      and _dlg_f.selected_font()["id"] == "msyhbd.ttc#0", f"all={len(_dlg_all)}")
+_dlg_f.set_search("雅黑"); _ya = [f["name"] for f in _dlg_f.filtered_fonts()]
+check("本地字库搜索过滤生效（搜索“雅黑”）", len(_ya) >= 2 and all("雅黑" in n for n in _ya), str(_ya))
+_dlg_f.set_search(""); _dlg_f.set_filter("cn"); _cnf = _dlg_f.filtered_fonts()
+check("本地字库中文筛选生效（仅中文 / 内置中文艺术字）", len(_cnf) >= 10 and all(f.get("cjk") for f in _cnf), f"cn={len(_cnf)}")
+_dlg_f.close()
+_lc = next(f for f in _loc_fonts if f.get("cjk"))
+st.new_document("solid"); res = wait_build(20000)
+st.set_param("font_id", _lc["id"], "切换本地字体"); st.set_param("text", "本地字体"); st.set_param("height", 70.0); res = wait_build(30000)
+check("应用本地字库字体建模（立体字水密生成并同步到面板）",
+      res is not None and res.ok and len(res.parts) == 4 and all(pt.watertight for pt in res.parts)
+      and win.page_solid.panel.font_combo.currentIndex() == next((i for i, f in enumerate(win.page_solid.panel._fonts) if f["id"] == _lc["id"]), -1),
+      f"{_lc['name']} ok={res.ok if res else None} parts={len(res.parts) if res else None}")
+# 尖角字：发光字 + 立体字
+st.new_document("letters"); res = wait_build(20000)
+_lp_sh = win.page_modeling.panel
+check("发光字面板新增尖角字控件（开关 / 长度）", all(k in _lp_sh._controls for k in ("sharp_enabled", "sharp_length")))
+_sz0 = res.size
+st.set_param("sharp_enabled", True, "启用尖角字"); st.set_param("sharp_length", 3.0, "尖角长度"); res = wait_build(25000)
+check("发光字尖角字风格：水密生成且轮廓外扩（尺寸变大）",
+      res is not None and res.ok and res.size[0] > _sz0[0] + 1.0 and all(pt.watertight for pt in res.parts if pt.printable)
+      and any(i.code == "sharp_style" for i in res.issues) and abs(_lp_sh._controls["sharp_length"].value() - 3.0) < 1e-6,
+      f"{_sz0} -> {res.size if res else None}")
+st.new_document("solid"); res = wait_build(20000)
+_sp_sh = win.page_solid.panel
+check("立体字面板新增尖角字控件（开关 / 长度）", all(k in _sp_sh._controls for k in ("sharp_enabled", "sharp_length")))
+st.set_param("sharp_enabled", True); st.set_param("sharp_length", 3.0); st.set_param("text", "尖角字"); st.set_param("font_id", "msyhbd.ttc#0")
+res = wait_build(30000)
+check("立体字尖角字风格：水密生成 + 解析法线/倒角兼容",
+      res is not None and res.ok and all(pt.watertight for pt in res.parts) and any(i.code == "sharp_style" for i in res.issues), str(res.size if res else None))
+_probs = _fonts.validate_font_catalog([f for f in _lp_fonts if f.get("local")][:6] + _fonts.art_fonts()[:3])
+check("字体校验（本地字库抽样 + 内置艺术字体）：全部可加载且能提取字形", _probs == [], str(_probs[:4]))
 st.new_document("letters"); res = wait_build(20000)
 
 print(f"\n==== RESULT: {ok_count} passed, {len(fail)} failed ====")

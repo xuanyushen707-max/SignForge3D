@@ -24,6 +24,10 @@ class _BuildBridge(QObject):
     done = Signal(str, object, dict, str, str)   # token, result, params_copy, kind, error
 
 
+class _FontsBridge(QObject):
+    done = Signal()
+
+
 class AppState(QObject):
     documentChanged = Signal()
     paramsChanged = Signal(str)                  # 参数路径
@@ -42,6 +46,7 @@ class AppState(QObject):
     projectsChanged = Signal()
     settingsChanged = Signal()
     presetsChanged = Signal()
+    fontsChanged = Signal()
 
     DEBOUNCE_MS = 240
 
@@ -80,9 +85,25 @@ class AppState(QObject):
         self._bridge = _BuildBridge(self)
         self._bridge.progress.connect(self._on_worker_progress)
         self._bridge.done.connect(self._on_worker_done)
+        # 后台预热本地字库（不阻塞启动），完成后刷新字体列表并通知各面板
+        self._fonts_bridge = _FontsBridge(self)
+        self._fonts_bridge.done.connect(self._on_local_fonts_ready)
+        try:
+            from core import fonts as _fonts
+            _fonts.warm_local_fonts_async(lambda: self._fonts_bridge.done.emit())
+        except Exception:
+            pass
         self._pending_theme = th.theme_mode()
         self.mount_editor = {"type": "through", "diameter": 3.4, "depth": 1.2, "cb_diameter": 6.2, "cb_depth": 1.2}
         self.side_hole_editor = {"diameter": 5.0}
+
+    def _on_local_fonts_ready(self):
+        try:
+            from core import fonts as _fonts
+            _fonts.clear_font_list_cache()
+        except Exception:
+            pass
+        self.fontsChanged.emit()
 
     # ------------------------------------------------------------ 访问器
     @property

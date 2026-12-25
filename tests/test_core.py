@@ -1318,3 +1318,54 @@ def test_bevel_soft_g2_auto_segments_and_all_glyphs():
     for part in rc.parts:
         zc = set(round(float(v), 2) for v in part.mesh.positions[:, 2])
         assert len(zc) >= 8, (part.name, len(zc))
+
+
+def test_local_font_library_and_sharp_style():
+    """本地字库（系统字体自动发现 + 全量字形校验）与尖角字风格（外轮廓凸角拉出尖角）。"""
+    import sys as _sys
+    from shapely.geometry import box as _box
+    from core import fonts as _fonts
+    from core.geom2d import apply_sharp_corners, polygons_list, polygonal
+    from core.solid_engine import build_solid, default_solid_params
+    pr = _printer()
+    # ---- 尖角字几何：矩形四角外扩成尖角，面积增大、外形扩大、合法
+    g = _box(0, 0, 10, 10)
+    gs = apply_sharp_corners(g, 2.0)
+    assert gs.is_valid and gs.area > g.area * 1.2
+    assert gs.bounds[0] < -0.5 and gs.bounds[1] < -0.5 and gs.bounds[2] > 10.5 and gs.bounds[3] > 10.5
+    # 最小转角阈值：直线上密集小转角（圆弧）不被误拉尖
+    assert apply_sharp_corners(g, 0.0) is g
+    # ---- 发光字 + 尖角字：水密、尺寸变大（尖角外扩）、字形数量不变
+    p0 = default_letter_params(); p0.update({"text": "羽电", "font_id": "msyhbd.ttc#0", "height": 100.0})
+    r0 = build_letters(p0, pr)
+    p1 = {**p0, "sharp_enabled": True, "sharp_length": 3.0}
+    r1 = build_letters(p1, pr)
+    assert r0.ok and r1.ok and len(r1.letters) == len(r0.letters) == 2
+    assert all(x.watertight for x in r1.parts if x.printable)
+    assert r1.size[0] > r0.size[0] + 1.0 and any(i.code == "sharp_style" for i in r1.issues)
+    # ---- 立体字 + 尖角字 + 倒角：水密
+    s1 = default_solid_params(); s1.update({"text": "尖角字", "font_id": "msyhbd.ttc#0", "height": 80.0, "bold": 0.4,
+                                             "sharp_enabled": True, "sharp_length": 3.0})
+    rs = build_solid(s1, pr)
+    assert rs.ok and all(x.watertight for x in rs.parts) and any(i.code == "sharp_style" for i in rs.issues)
+    rsb = build_solid({**s1, "bevel_enabled": True, "bevel_size": 1.0, "bevel_profile": "soft"}, pr)
+    assert rsb.ok and all(x.watertight for x in rsb.parts)
+    # ---- 本地字库（仅 Windows）：自动发现 + 全部通过字形提取体检 + 可作为字体建模
+    if _sys.platform != "win32":
+        pytest.skip("本地字库枚举仅在 Windows 上测试")
+    loc = _fonts.list_local_fonts()
+    assert len(loc) >= 5, len(loc)
+    assert len({f["id"] for f in loc}) == len(loc)
+    assert all(f.get("category") == "本地字库" and os.path.isfile(f["path"]) for f in loc)
+    assert any(f.get("cjk") for f in loc) and any(not f.get("cjk") for f in loc)
+    allf = _fonts.list_fonts(include_local=True)
+    assert len(allf) > len(_fonts.list_fonts()) and len({f["id"] for f in allf}) == len(allf)
+    # 全量字体体检：内置艺术 + 精选系统 + 本地字库 + 导入字体，任何一款不能出现无法加载/无法出字形
+    problems = _fonts.validate_font_catalog(allf)
+    assert problems == [], problems[:8]
+    fc = next(f for f in loc if f.get("cjk"))
+    rl = build_letters({**default_letter_params(), "font_id": fc["id"], "text": "本地字库", "height": 90.0}, pr)
+    assert rl.ok and all(x.watertight for x in rl.parts if x.printable) and len(rl.letters) == 4
+    fl = next(f for f in loc if not f.get("cjk"))
+    rsl = build_solid({**default_solid_params(), "font_id": fl["id"], "text": "Local", "height": 60.0, "sharp_enabled": True, "sharp_length": 2.0}, pr)
+    assert rsl.ok and all(x.watertight for x in rsl.parts)

@@ -35,6 +35,8 @@ def default_solid_params() -> dict:
         "arc_enabled": False,
         "arc_radius": 300.0,
         "arc_dir": "up",
+        "sharp_enabled": False,
+        "sharp_length": 3.0,
         "scale": 1.0,
         "use_advance": True,
         "thickness": 14.0,
@@ -874,6 +876,19 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
     if abs(s - 1.0) > 1e-6:
         for g in placed:
             g["geom"] = affinity.scale(g["geom"], xfact=s, yfact=s, origin=(0, 0))
+
+    # 尖角字风格：外轮廓凸角向外拉出尖角（内孔与圆滑弧线保持原样）
+    if params.get("sharp_enabled") and placed:
+        from .geom2d import apply_sharp_corners
+        L_sh = max(0.2, min(12.0, float(params.get("sharp_length", 3.0) or 3.0)))
+        for g in placed:
+            ng = apply_sharp_corners(g["geom"], L_sh)
+            if ng is not None and not ng.is_empty:
+                g["geom"] = ng
+                bb = ng.bounds
+                g["w"] = bb[2] - bb[0]; g["h"] = bb[3] - bb[1]
+        res.issues.append(Issue("info", "sharp_style",
+                                f"已启用尖角字风格：外轮廓凸角向外拉出 {L_sh:.1f} mm 尖角（笔画弧线与内孔保持原样）。"))
 
     def clean_geoms(geoms):
         out = []

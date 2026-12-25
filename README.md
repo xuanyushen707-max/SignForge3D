@@ -9,14 +9,24 @@
 
 ## 下载安装（Windows 10/11 64 位）
 
-- **直接下载安装包（最新版）**：[GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 下载 `SignForge3D-v1.8.0-win64.zip`，解压后双击 `SignForge3D.exe` 即可使用（绿色版，无需安装）。
+- **直接下载安装包（最新版）**：[GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 下载 `SignForge3D-v1.9.0-win64.zip`，解压后双击 `SignForge3D.exe` 即可使用（绿色版，无需安装）。
 - **使用手册**：[使用说明.md](使用说明.md)（安装启动、各模块建模步骤、打印机选择、导出、Bambu Studio 一键打印、FAQ）。
 - **许可**：个人、工作室、商铺可免费使用（含店铺经营生产），**禁止二次售卖**（禁止转售安装包 / 源码、付费分发、上架收费平台等），详见 [LICENSE](LICENSE)。
 - **开源仓库**：<https://github.com/xuanyushen707-max/SignForge3D>
 
 ---
 
-## 0. v1.8 新增功能（本轮迭代）
+## 0. v1.9 新增功能（本轮迭代）
+
+| 功能 | 说明 |
+| --- | --- |
+| **本地字库（支持本机已安装的全部字体）** | `core/fonts.py` 新增本地字库扫描：自动读取 `C:\Windows\Fonts` 与 `%LOCALAPPDATA%\Microsoft\Windows\Fonts`（本机实测 206 款本地字体，含 37 款中文字体；与内置艺术字体 / 精选系统字体 / 导入字体合计 236 款），解析 TTF / OTF / TTC（多字重字体逐 face），带磁盘缓存（`%LOCALAPPDATA%\SignForge3D\fonts_cache.json`）并在后台线程预热、不阻塞启动；本地字库自动刷新进发光字 / 立体字 / 警示牌 / 班牌 / 名片座等全部字体下拉。 |
+| **本地字库浏览器（搜索 / 预览 / 字符检测）** | 新增 `app/font_dialog.py::LocalFontDialog`：立体字左侧字库新增「本地字库（系统字体）…」按钮，发光字 / 立体字字体行新增「本地字库」搜索按钮；支持按名称搜索、全部 / 中文 / 英文 / 内置艺术筛选、实时字体预览、**中文 ✓ / 英文 ✓ / 数字 ✓ 字符覆盖检测**（提前发现缺字，避免豆腐块）、双击或一键应用字体；底部显示当前字体数量。 |
+| **字体体检（发布前逐款验证）** | 扫描时逐个字体实测字形轮廓提取，损坏 / 点阵 / 符号图标字体自动过滤；`validate_font_catalog()` 全量体检本机全部 236 款字体（路径存在、字体可加载、中文取样「中」/ 英文取样「A」可生成有效轮廓）**0 问题**；测试中固化为自动断言。 |
+| **尖角字风格（锐角尖角）** | 发光字「文字字体」与立体字「文字内容与排版」卡片新增「尖角字风格（锐角）」开关与「尖角长度 0.5–8.0 mm」：`core/geom2d.py::apply_sharp_corners` 将外轮廓凸角沿角平分线向外拉出尖角（笔画弧线与内孔保持原样），与弧形排版、真实倒角、透明底板 / 连接筋、DXF 导入导出、3MF 彩色导出完全兼容，网格保持水密。 |
+| **验证与发布** | 核心测试 `pytest tests/test_core.py -q` **78 passed**（新增本地字库 / 字体全量体检 / 尖角字单测）；界面端到端 `python tests/ui_e2e.py` **235 passed, 0 failed**（新增 12 项：本地字库预热刷新、条目完整性、面板下拉与按钮、对话框搜索筛选、本地字体建模、发光字 / 立体字尖角字、抽样字体校验）；打包版 `--smoke` 通过；截图见 `docs/screenshots/61–62_*.png`。 |
+
+## 0. v1.8 新增功能（v1.8）
 
 | 功能 | 说明 |
 | --- | --- |

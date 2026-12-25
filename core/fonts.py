@@ -4,12 +4,22 @@
 """
 from __future__ import annotations
 
+import json
+import logging
 import math
 import os
 import sys
+import threading
+import time
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Iterable
+from typing import Iterable, Callable
+
+try:
+    logging.getLogger("fontTools").setLevel(logging.ERROR)
+    logging.getLogger("fontTools.ttLib").setLevel(logging.ERROR)
+except Exception:
+    pass
 
 import pathops
 from fontTools.pens.basePen import BasePen
@@ -79,9 +89,273 @@ def extra_font_dirs() -> list[str]:
     return dirs
 
 
-@lru_cache(maxsize=1)
-def list_fonts() -> list[dict]:
-    """返回可用字体列表：id, name, path, index, cjk, category。"""
+# ---------------------------------------------------------------- 本地字库（系统已安装字体）
+
+_USER_SYSTEM_FONTS_DIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts")
+_LOCAL_SKIP_WORDS = ("wingding", "webding", "marlett", "mdl2", "holomd", "segmdl2", "seguiemj", "segoe ui emoji",
+                     "seguisym", "segoe ui symbol", "symbol", "emoji", "icon", "icons", "awesome", "material")
+
+
+def _local_cache_path() -> str:
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    d = os.path.join(base, "SignForge3D")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except OSError:
+        pass
+    return os.path.join(d, "fonts_cache.json")
+
+
+_local_lock = threading.Lock()
+_local_mem: list[dict] | None = None
+_local_loading = False
+_local_thread: threading.Thread | None = None
+
+
+def _system_font_files() -> list[str]:
+    files = []
+    dirs = [_windows_fonts_dir(), _USER_SYSTEM_FONTS_DIR]
+    skip_dirs = {os.path.abspath(d).lower() for d in extra_font_dirs()}
+    for d in dirs:
+        if not d or not os.path.isdir(d):
+            continue
+        ad = os.path.abspath(d).lower()
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for fn in names:
+            low = fn.lower()
+            if not low.endswith((".ttf", ".otf", ".ttc")):
+                continue
+            p = os.path.join(d, fn)
+            if os.path.abspath(p).lower() in skip_dirs:
+                continue
+            if os.path.isfile(p):
+                files.append(p)
+    return files
+
+
+def _parse_font_file(path: str) -> list[dict]:
+    """解析单一字体文件：读取 家族/子样式/是否中文/是否可正常提取字形（无效字体返回空）。"""
+    out = []
+    base = os.path.basename(path)
+    try:
+        if path.lower().endswith(".ttc"):
+            col = TTCollection(path, lazy=True)
+            try:
+                n = len(col.fonts)
+            except Exception:
+                n = 0
+            faces = [(i, col.fonts[i]) for i in range(min(n, 8))]
+        else:
+            faces = [(0, TTFont(path, lazy=True))]
+    except Exception:
+        return out
+    seen_names = set()
+    for idx, font in faces:
+        try:
+            nm = font["name"]
+            fam = (nm.getDebugName(16) or nm.getDebugName(1) or "").strip()
+            sub = (nm.getDebugName(17) or nm.getDebugName(2) or "").strip()
+            if not fam:
+                continue
+            low_all = (fam + " " + sub).lower()
+            if any(w in low_all for w in _LOCAL_SKIP_WORDS):
+                continue
+            try:
+                cmap = font.getBestCmap() or {}
+            except Exception:
+                cmap = {}
+            has_latin = any(c in cmap for c in (65, 97, 48))
+            cjk = 0x4E2D in cmap
+            if not (has_latin or cjk):
+                continue
+            # 实测字形轮廓提取，过滤损坏 / 仅点阵 / 无法建模的字体
+            face = FontFace(path, idx, _font=font)
+            ch = "中" if cjk else "A"
+            try:
+                gd = face.glyph(ch, tolerance=0.6)
+                if gd.missing or gd.geom.is_empty or (gd.bbox[2] - gd.bbox[0]) <= 0 or (gd.bbox[3] - gd.bbox[1]) <= 0:
+                    continue
+            except Exception:
+                continue
+            key = (fam.lower(), sub.lower())
+            if key in seen_names:
+                continue
+            seen_names.add(key)
+            raw = (fam + " " + sub).strip() if (sub and sub.lower() not in ("regular", "normal", "book", "roman")) else fam
+            if sub and sub.lower() not in ("regular", "normal", "book", "roman") and sub.lower() not in fam.lower():
+                raw = f"{fam} {sub}"
+            out.append({"index": idx, "name": raw, "family": fam, "sub": sub, "cjk": bool(cjk)})
+        except Exception:
+            continue
+    return out
+
+
+def _scan_local_fonts(force: bool = False) -> list[dict]:
+    """扫描本机已安装字体（带磁盘缓存，按文件 mtime/size 增量更新）。"""
+    cache_path = _local_cache_path()
+    files = _system_font_files()
+    cache_files: dict = {}
+    if not force:
+        try:
+            with open(cache_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("files"), dict):
+                cache_files = data["files"]
+        except Exception:
+            cache_files = {}
+    new_cache = {}
+    file_faces = {}
+    changed = force or (not cache_files)
+    for p in files:
+        key = os.path.abspath(p).lower()
+        try:
+            st = os.stat(p)
+            mtime, size = int(st.st_mtime), int(st.st_size)
+        except OSError:
+            changed = True
+            continue
+        ent = cache_files.get(key)
+        if (not force) and isinstance(ent, dict) and ent.get("mtime") == mtime and ent.get("size") == size and isinstance(ent.get("faces"), list):
+            faces = ent["faces"]
+        else:
+            faces = _parse_font_file(p)
+            changed = True
+        new_cache[key] = {"mtime": mtime, "size": size, "faces": faces}
+        if faces:
+            file_faces[p] = faces
+    if changed:
+        try:
+            tmp = cache_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"version": 1, "files": new_cache}, f, ensure_ascii=False)
+            os.replace(tmp, cache_path)
+        except Exception:
+            pass
+    # 组装字体条目（排除已由内置/精选/导入字体覆盖的 (路径, 索引) 与重名 ID）
+    base_ids = set()
+    for f in _base_fonts():
+        base_ids.add(f["id"])
+    result = []
+    for p, faces in file_faces.items():
+        for fc in faces:
+            fid = f"{os.path.basename(p)}#{int(fc['index'])}".lower()
+            if fid in base_ids or any(r["id"] == fid for r in result):
+                continue
+            result.append({
+                "id": fid, "name": fc["name"], "path": p, "index": int(fc["index"]),
+                "cjk": bool(fc.get("cjk")), "category": "本地字库", "local": True,
+            })
+    result.sort(key=lambda f: (0 if f.get("cjk") else 1, f["name"].lower()))
+    return result
+
+
+def list_local_fonts(force: bool = False) -> list[dict]:
+    """同步获取本机已安装字库（首次扫描约数秒，之后读缓存；结果已验证字形可提取）。"""
+    global _local_mem
+    with _local_lock:
+        if _local_mem is not None and not force:
+            return list(_local_mem)
+        _local_mem = _scan_local_fonts(force=force)
+        try:
+            list_fonts.cache_clear()   # 本地字库就绪后清掉此前不含本地字库的列表缓存
+        except Exception:
+            pass
+        return list(_local_mem)
+
+
+def local_fonts_if_ready() -> list[dict]:
+    """后台预热完成后返回本地字库；未就绪时返回空列表（不阻塞界面）。"""
+    if _local_mem is None:
+        return []
+    return list(_local_mem)
+
+
+def preload_local_fonts(callback: Callable[[], None] | None = None) -> list[dict]:
+    """后台线程预热本地字库缓存（不阻塞界面启动）；完成后回调 callback。"""
+    global _local_loading, _local_thread
+    try:
+        list_local_fonts()
+    except Exception:
+        pass
+    if callback is not None:
+        try:
+            callback()
+        except Exception:
+            pass
+    return list(_local_mem or [])
+
+
+def warm_local_fonts_async(callback: Callable[[], None] | None = None) -> None:
+    global _local_loading, _local_thread
+    with _local_lock:
+        if _local_mem is not None:
+            ready = True
+        else:
+            ready = False
+        if not ready and _local_loading:
+            return
+        if not ready:
+            _local_loading = True
+    if ready:
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                pass
+        return
+    def _run():
+        global _local_loading
+        try:
+            list_local_fonts()
+        except Exception:
+            pass
+        finally:
+            _local_loading = False
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                pass
+    t = threading.Thread(target=_run, name="SignForgeLocalFonts", daemon=True)
+    _local_thread = t
+    t.start()
+
+
+def validate_font_catalog(fonts: list[dict] | None = None, height_mm: float = 40.0) -> list[tuple[str, str]]:
+    """字体体检：检查路径存在、字体可加载、且能真正提取出非空字形轮廓（中文取样「中」、英文取样「A」）。"""
+    fonts = list_fonts(include_local=True) if fonts is None else fonts
+    problems = []
+    for f in fonts:
+        name = f.get("name") or f.get("id") or "?"
+        try:
+            path = f.get("path", "")
+            if not path or not os.path.isfile(path):
+                problems.append((name, "文件不存在"))
+                continue
+            face = _load_face(path, int(f.get("index", 0)))
+            if not face.family_name:
+                problems.append((name, "缺少字体名称"))
+            ch = "中" if f.get("cjk") else "A"
+            gd = face.glyph_mm(ch, height_mm, 0.03)
+            if gd.missing or gd.geom.is_empty or (gd.bbox[2] - gd.bbox[0]) <= 0.01 or (gd.bbox[3] - gd.bbox[1]) <= 0.01:
+                problems.append((name, f"测试字符「{ch}」无法生成轮廓"))
+        except Exception as exc:
+            problems.append((name, f"加载失败：{type(exc).__name__}: {exc}"))
+    return problems
+
+
+def _base_fonts() -> list[dict]:
+    """内置艺术字体 + 精选系统字体 + 用户导入字体（不含本地字库全量扫描）。"""
+    return list_fonts(include_local=False)
+
+
+@lru_cache(maxsize=4)
+def list_fonts(include_local: bool = False) -> list[dict]:
+    """返回可用字体列表：id, name, path, index, cjk, category。
+    include_local=True 时附带「本地字库」（系统已安装字体；需已通过后台预热或缓存加载，不阻塞）。"""
     result = []
     seen = set()
     fdir = _windows_fonts_dir()
@@ -135,6 +409,15 @@ def list_fonts() -> list[dict]:
                 pass
             result.append({"id": fid, "name": label + "（导入）", "path": path, "index": 0, "cjk": True, "category": "导入字体"})
             seen.add(fid)
+    # 4) 本地字库（后台预热完成后自动加入；不阻塞界面启动）
+    if include_local:
+        base_paths = {(os.path.abspath(f["path"]).lower(), int(f.get("index", 0))) for f in result}
+        for f in local_fonts_if_ready():
+            key = (os.path.abspath(f["path"]).lower(), int(f.get("index", 0)))
+            if key in base_paths or f["id"] in seen:
+                continue
+            seen.add(f["id"])
+            result.append(f)
     return result
 
 
@@ -144,10 +427,20 @@ def art_fonts() -> list[dict]:
 
 
 def font_by_id(fid: str) -> dict | None:
-    fonts = list_fonts()
+    fonts = list_fonts(include_local=True)
     for f in fonts:
         if f["id"] == fid:
             return f
+    # 本地字库尚未预热完成时，按需同步加载一次（打开含本地字体的项目不丢字体）
+    if fid and "#" in fid and not os.path.exists(fid):
+        try:
+            list_local_fonts()
+            refresh_fonts()
+            for f in list_fonts(include_local=True):
+                if f["id"] == fid:
+                    return f
+        except Exception:
+            pass
     # 允许直接传入路径
     if fid and os.path.exists(fid):
         return {"id": fid, "name": os.path.splitext(os.path.basename(fid))[0], "path": fid, "index": 0, "cjk": True}
@@ -157,6 +450,17 @@ def font_by_id(fid: str) -> dict | None:
 def refresh_fonts() -> None:
     list_fonts.cache_clear()
     _face_cache.clear()
+
+
+def refresh_local_fonts() -> None:
+    """强制重新扫描本机字库并刷新字体列表缓存。"""
+    list_local_fonts(force=True)
+    refresh_fonts()
+
+
+def clear_font_list_cache() -> None:
+    """本地字库预热完成后仅清字体列表缓存（保留已加载字体面缓存）。"""
+    list_fonts.cache_clear()
 
 
 # ---------------------------------------------------------------- 轮廓展平
@@ -246,10 +550,11 @@ class GlyphData:
 
 
 class FontFace:
-    def __init__(self, path: str, index: int = 0):
+    def __init__(self, path: str, index: int = 0, _font=None):
         self.path = path
         self.index = index
         self._font: TTFont | None = None
+        self._preloaded = _font
         self._glyph_set = None
         self._cmap: dict | None = None
         self.units_per_em = 1000
@@ -261,12 +566,20 @@ class FontFace:
     def _ensure(self):
         if self._font is not None:
             return
+        if self._preloaded is not None:
+            self._font = self._preloaded
+            self._preloaded = None
+            self._init_tables()
+            return
         low = self.path.lower()
         if low.endswith(".ttc"):
             # 仅按需懒加载当前字形用到的表（不再一次性 ensureDecompiled 整个字体，冷启动快 8-10 倍）
             self._font = TTFont(self.path, fontNumber=min(self.index, 64), lazy=True)
         else:
             self._font = TTFont(self.path, lazy=True)
+        self._init_tables()
+
+    def _init_tables(self):
         self._glyph_set = self._font.getGlyphSet()
         self.units_per_em = int(self._font["head"].unitsPerEm) or 1000
         self._cmap = self._font.getBestCmap() or {}

@@ -7,7 +7,7 @@ import shutil
 from PySide6.QtCore import Qt, Signal, QTimer, QPoint, QRectF
 from PySide6.QtGui import QFontMetrics, QPainter
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QLineEdit, QPlainTextEdit,
-                               QFileDialog, QSizePolicy, QPushButton, QInputDialog, QMessageBox)
+                               QFileDialog, QSizePolicy, QPushButton, QInputDialog, QMessageBox, QDialog)
 
 from . import theme as th
 from . import icons
@@ -44,6 +44,8 @@ class _BasePanel(QWidget):
         self.cards: dict[str, CollapsibleCard] = {}
         self._controls: dict[str, object] = {}
         self._rows: dict[str, QWidget] = {}
+        if hasattr(state, "fontsChanged"):
+            state.fontsChanged.connect(self._on_fonts_changed)
         self._build_shell()
 
     def _build_shell(self):
@@ -250,6 +252,29 @@ class _BasePanel(QWidget):
             return
         self.state.set_color_global(path, color, f"修改{label}")
 
+    def _on_fonts_changed(self):
+        """本地字库后台预热完成：刷新字体下拉列表与当前选中项。"""
+        try:
+            if hasattr(self, "_reload_fonts"):
+                self._reload_fonts()
+            if hasattr(self, "sync"):
+                self.sync()
+        except Exception:
+            pass
+
+    def _pick_local_font(self):
+        """打开本地字库浏览器（搜索 / 预览 / 字符检测）并应用所选字体。"""
+        from .font_dialog import LocalFontDialog
+        dlg = LocalFontDialog(current_id=self.state.params.get("font_id", ""), parent=self.window())
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_font():
+            f = dlg.selected_font()
+            self.state.set_param("font_id", f["id"], f"切换字体：{f['name']}", debounce=40)
+            try:
+                self.sync()
+            except Exception:
+                pass
+            show_toast(self.window(), f"已应用字体：{f['name']}", "success", 2200)
+
     def _sync_text_align(self):
         """让文字输入框的文本对齐方式跟随“对齐方式”参数（居中 / 左对齐 / 右对齐），默认居中。"""
         ed = getattr(self, "text_edit", None)
@@ -353,9 +378,12 @@ class LetterParamsPanel(_BasePanel):
         row = QWidget(card); rl = QHBoxLayout(row); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(6)
         self.font_combo = FluentComboBox([], row); self.font_combo.setMinimumWidth(150)
         rl.addWidget(self.font_combo, 1)
-        btn_imp = IconButton("import", "导入本地 TTF / OTF 字体", 32, 16, parent=row)
+        btn_imp = IconButton("import", "导入本地 TTF / OTF 字体文件", 32, 16, parent=row)
         btn_imp.clicked.connect(self._import_font)
         rl.addWidget(btn_imp)
+        btn_lib = IconButton("search", "本地字库（浏览本机已安装字体）…", 32, 16, parent=row)
+        btn_lib.clicked.connect(self._pick_local_font)
+        rl.addWidget(btn_lib)
         card.add_widget(make_field_row("字体", row, "支持中文、英文、数字与本地字体", parent=card))
         self.font_combo.currentIndexChanged.connect(self._on_font_changed)
         self._reload_fonts()
@@ -374,6 +402,10 @@ class LetterParamsPanel(_BasePanel):
         seg_arc.changed.connect(lambda k: (not self._syncing) and st.set_param("arc_dir", k, "切换弧形方向", debounce=20))
         self._controls["arc_dir"] = seg_arc
         card.add_widget(seg_arc)
+        # ---- 尖角字风格（外轮廓凸角拉出尖角）
+        self.bind_toggle(card, "sharp_enabled", "尖角字风格（锐角）",
+                         "把每个字外轮廓的凸角沿角平分线向外拉出尖角（笔画弧线与内孔保持原样），做出锐利硬朗的尖角字效果")
+        self.bind_slider(card, "sharp_length", "尖角长度", 0.5, 8.0, 0.1, 1, "mm", "尖角伸出长度；建议 2–5 mm，过长时细尖角可能不易打印")
         # ---- 图纸导入自动生成（DXF）
         row_o = QWidget(card); ol = QHBoxLayout(row_o); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(6)
         self.btn_outline = FluentButton("导入 DXF 图纸自动生成…", "secondary", "import", row_o, height=30)
@@ -614,7 +646,7 @@ class LetterParamsPanel(_BasePanel):
 
     # ------------------------------------------------------------ 字体
     def _reload_fonts(self):
-        fonts = list_fonts()
+        fonts = list_fonts(include_local=True)
         self._fonts = fonts
         self.font_combo.blockSignals(True)
         self.font_combo.clear()

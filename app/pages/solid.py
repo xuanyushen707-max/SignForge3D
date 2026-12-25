@@ -3,12 +3,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal, QRectF, QEvent
 from PySide6.QtGui import QPainter, QPen, QColor, QFont, QFontDatabase, QFontMetrics
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QSplitter, QLabel, QFrame
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QSplitter, QLabel, QFrame, QDialog
 
 from .. import theme as th
 from .. import icons
 from .. import glass
-from ..widgets import ScrollPanel
+from ..widgets import ScrollPanel, FluentButton, show_toast
 from ..param_panels_extra import SolidParamsPanel
 from ..viewport import Viewport
 from core.fonts import list_fonts, font_by_id
@@ -118,6 +118,13 @@ class SolidPage(_ModelingBase):
         hl.addStretch(1)
         ll.addWidget(hd)
         ln = QFrame(self.left); ln.setFixedHeight(1); ln.setObjectName("fontLine"); ll.addWidget(ln)
+        row_lib = QWidget(self.left)
+        rl_lib = QVBoxLayout(row_lib); rl_lib.setContentsMargins(10, 8, 10, 0); rl_lib.setSpacing(0)
+        self.btn_local_fonts = FluentButton("本地字库（系统字体）…", "secondary", "search", row_lib, height=30)
+        self.btn_local_fonts.setToolTip("浏览本机已安装的 Windows 字库：搜索、实时预览、中英数字符检测，一键应用为立体字字体")
+        self.btn_local_fonts.clicked.connect(self._open_local_fonts)
+        rl_lib.addWidget(self.btn_local_fonts)
+        ll.addWidget(row_lib)
         self.font_scroll = ScrollPanel(self.left, margins=(10, 10, 10, 10), spacing=7)
         ll.addWidget(self.font_scroll, 1)
         self._cards: dict[str, _FontCard] = {}
@@ -169,10 +176,23 @@ class SolidPage(_ModelingBase):
     def _on_font_card(self, fid: str):
         self.state.set_param("font_id", fid, "切换艺术字体", debounce=30)
 
+    def _open_local_fonts(self):
+        from ..font_dialog import LocalFontDialog
+        dlg = LocalFontDialog(current_id=self.state.params.get("font_id", ""), parent=self.window())
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_font():
+            f = dlg.selected_font()
+            self.state.set_param("font_id", f["id"], f"切换字体：{f['name']}", debounce=40)
+            self._sync_selection()
+            show_toast(self.window(), f"已应用字体：{f['name']}", "success", 2200)
+
     def _sync_selection(self, *args):
         cur = self.state.params.get("font_id") if self.state.kind == "solid" else None
         for k, c in self._cards.items():
             c.set_selected(k == cur)
+        if hasattr(self, "btn_local_fonts") and self.state.kind == "solid":
+            cf = font_by_id(cur or "")
+            if cf:
+                self.btn_local_fonts.setToolTip(f"当前字体：{cf['name']}（点击浏览本地字库）")
 
     def eventFilter(self, obj, ev):
         if obj is self.viewport and ev.type() == QEvent.Type.Resize:
