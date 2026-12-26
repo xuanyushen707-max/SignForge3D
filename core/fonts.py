@@ -223,6 +223,10 @@ def _scan_local_fonts(force: bool = False) -> list[dict]:
         else:
             faces = _parse_font_file(p)
             changed = True
+            try:
+                time.sleep(0.002)  # 让出 GIL，避免首次扫描字库时拖慢界面主线程
+            except Exception:
+                pass
         new_cache[key] = {"mtime": mtime, "size": size, "faces": faces}
         if faces:
             file_faces[p] = faces
@@ -444,6 +448,15 @@ def font_by_id(fid: str) -> dict | None:
     # 允许直接传入路径
     if fid and os.path.exists(fid):
         return {"id": fid, "name": os.path.splitext(os.path.basename(fid))[0], "path": fid, "index": 0, "cjk": True}
+    # 系统缺少默认中文字体（如英文版 Windows 未安装微软雅黑 / 宋体）时，回退到随软件附带的中文字体，保证默认模板仍可正常建模
+    low = (fid or "").lower()
+    if low.startswith(("msyh", "deng", "simhei", "simsun", "simkai", "simfang")):
+        bundled = list_fonts(include_local=False)
+        for alt in ("zcoolqingkehuangyou-regular.ttf#0", "zcoolxiaowei-regular.ttf#0",
+                    "longcang-regular.ttf#0", "liujianmaocao-regular.ttf#0", "mashanzheng-regular.ttf#0"):
+            for f in bundled:
+                if f["id"] == alt:
+                    return f
     return None
 
 

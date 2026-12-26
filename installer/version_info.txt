@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 11, 1, 0),
-    prodvers=(1, 11, 1, 0),
+    filevers=(1, 11, 2, 0),
+    prodvers=(1, 11, 2, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -16,12 +16,12 @@ VSVersionInfo(
         [
           StringStruct('CompanyName', '羽电工作室 (YU DIAN GONG ZUO SHI)'),
           StringStruct('FileDescription', 'SignForge 3D 参数化发光字与多色标识建模软件'),
-          StringStruct('FileVersion', '1.11.1.0'),
+          StringStruct('FileVersion', '1.11.2.0'),
           StringStruct('InternalName', 'SignForge3D'),
           StringStruct('LegalCopyright', 'Copyright (C) 2026 羽电工作室. 个人与商铺可免费使用，禁止二次售卖。'),
           StringStruct('OriginalFilename', 'SignForge3D.exe'),
           StringStruct('ProductName', 'SignForge 3D'),
-          StringStruct('ProductVersion', '1.11.1')
+          StringStruct('ProductVersion', '1.11.2')
         ]
       )
     ]),

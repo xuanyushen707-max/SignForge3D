@@ -9,7 +9,7 @@
 
 ## 下载安装（Windows 10/11 64 位）
 
-- **直接下载安装包（最新版）**：[GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 推荐下载 **`SignForge3D-Setup-v1.11.1.exe`**（标准安装包，双击按向导安装，自动创建开始菜单 / 桌面快捷方式并带卸载程序）；也可下载 `SignForge3D-v1.11.1-win64.zip`（绿色免安装版，解压即用）。
+- **直接下载安装包（最新版）**：[GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 推荐下载 **`SignForge3D-Setup-v1.11.2.exe`**（标准安装包，双击按向导安装，自动创建开始菜单 / 桌面快捷方式并带卸载程序）；也可下载 `SignForge3D-v1.11.2-win64.zip`（绿色免安装版，解压即用）。
   > 首次运行如出现 Windows Defender SmartScreen「Windows 已保护你的电脑」蓝色提示（未签名新软件的常规拦截），请点击 **「更多信息 → 仍要运行」**。
 - **使用手册**：[使用说明.md](使用说明.md)（安装启动、各模块建模步骤、打印机选择、导出、Bambu Studio 一键打印、FAQ）。
 - **许可**：个人、工作室、商铺可免费使用（含店铺经营生产），**禁止二次售卖**（禁止转售安装包 / 源码、付费分发、上架收费平台等），详见 [LICENSE](LICENSE)。
@@ -17,11 +17,23 @@
 
 ---
 
+## 0. v1.11.2 运行兼容性与安装修复（本轮迭代：其他电脑也能正常安装运行）
+
+| 功能 | 说明 |
+| --- | --- |
+| **修复安装包桌面快捷方式报错（0x800701C0）** | 根因：Inno Setup 6.7 默认启用 Windows RedirectionGuard，在桌面/用户目录位于重定向目录或目录联接（OneDrive、系统盘迁移等）的电脑上创建桌面快捷方式时报 `IPersistFile::Save 失败 0x800701C0` 并弹出错误框，让用户以为安装失败。现安装包为当前用户安装（`PrivilegesRequired=lowest`，不提权、只写用户目录与桌面/开始菜单），已在 `[Setup]` 设置 `RedirectionGuard=no`，桌面与开始菜单快捷方式均正常创建、安装全程无错误弹窗。 |
+| **运行依赖全量自检（无需另装 Python / VC++ 运行库）** | 用 PE 导入表审计工具逐个扫描安装包内全部 DLL / PYD / EXE 的导入依赖：除 Windows 系统自带 DLL 外，其余全部已随包自带——VC++ 运行库（`MSVCP140.dll` / `MSVCP140_1.dll` / `MSVCP140_2.dll` / `VCRUNTIME140.dll` / `VCRUNTIME140_1.dll`）、UCRT（`ucrtbase.dll` + `api-ms-win-crt-*`）、Python 3.14、PySide6/Qt6（含平台/样式/图像/TLS 插件）、OpenSSL、shapely、manifold3d、mapbox_earcut、fontTools、Pillow、skia-pathops、ezdxf、15 款内置艺术字体与 Logo 资源；无缺失依赖。 |
+| **显卡不支持 OpenGL 3.3 自动切换软件渲染** | 新增启动 GL 探测（首次运行探测一次并缓存到 `gl_mode.json`，显卡驱动或 Qt 版本变化自动重测）：若默认 OpenGL 无法创建 3.3 Core 上下文（远程桌面 / 虚拟机 / 老旧集显 / 未装显卡驱动），自动启用 Qt 软件渲染（随包自带 `opengl32sw.dll`）启动，保证 3D 视口仍可显示与操作；另提供 `--software-gl` 参数与环境变量 `SIGNFORGE_SOFTWARE_GL=1` 手动强制软件渲染。 |
+| **首次启动优化 & 启动异常提示** | 移除 MainWindow 启动时重复的全局 QSS 应用与全量主题重绘（构造耗时 6.7s → 1.8s）；本地字库扫描由启动时立即执行改为界面首帧后延迟 2.6s 并在扫描中让出 GIL，避免首次启动（无字体缓存）卡顿；繁重模块改为展示开机画面后再导入。首次启动含 GL 探测约 11 秒，之后约 7 秒进入主界面。新增启动异常日志 `%LOCALAPPDATA%\SignForge3D\startup_error.log` 与中文错误提示框，不再无提示闪退。 |
+| **缺少微软雅黑等系统字体时回退内置中文字体** | 非中文版 Windows 未安装微软雅黑 / 宋体等默认字体时，自动回退到随包自带的「站酷庆科黄油体」等中文艺术字体，默认发光字 / 标牌 / 班牌 / 名片座模板仍可正常生成。 |
+| **令牌验证多镜像回退** | 服务器地址获取依次尝试官网 `config.js`、jsDelivr（cdn / fastly）、GitHub raw 镜像，全部失败再尝试最近可用隧道地址与备用地址，避免部分网络无法访问单一域名导致验证失败；已验证中文路径 / 中文用户名安装与数据目录正常。 |
+| **验证与发布** | 核心测试 80 passed；UI 端到端 253 passed, 0 failed；`--smoke` 与 `--software-gl --smoke` 均通过；`--gl-probe` 探测正常；安装包实测（含重定向桌面快捷方式）：无错误弹窗、桌面/开始菜单快捷方式创建成功；中文+空格路径安装 + 中文数据目录 `--smoke` 通过；模拟全新用户配置目录（无字体缓存）启动成功并正常生成模型与显示界面。 |
+
 ## 0. v1.11.1 安装包版（本轮迭代：标准 Windows 安装程序 + SmartScreen 说明）
 
 | 功能 | 说明 |
 | --- | --- |
-| **改为标准 Windows 安装包（Inno Setup）** | 新增 `installer/SignForge3D.iss` 与 `installer/ChineseSimplified.isl`：生成中文安装向导 `SignForge3D-Setup-v1.11.1.exe`（约 79.5 MB）——选择目录、可选桌面快捷方式、自动创建开始菜单「SignForge 3D」、写入卸载程序、附带使用说明 / LICENSE；默认当前用户安装（`%LOCALAPPDATA%\Programs\SignForge3D`），无需管理员权限且软件内自动更新可正常覆盖。 |
+| **改为标准 Windows 安装包（Inno Setup）** | 新增 `installer/SignForge3D.iss` 与 `installer/ChineseSimplified.isl`：生成中文安装向导 `SignForge3D-Setup-v1.11.2.exe`（约 79.5 MB）——选择目录、可选桌面快捷方式、自动创建开始菜单「SignForge 3D」、写入卸载程序、附带使用说明 / LICENSE；默认当前用户安装（`%LOCALAPPDATA%\Programs\SignForge3D`），无需管理员权限且软件内自动更新可正常覆盖。 |
 | **exe / 安装包版本信息** | 新增 `installer/version_info.txt` 并接入 `build_exe.bat`：`SignForge3D.exe` 与安装包均带产品名 SignForge 3D、公司 羽电工作室、文件描述、版本 1.11.1.0 等完整版本资源。 |
 | **更新清单支持安装包地址** | `core/updater.py` 清单 / GitHub 回退解析新增 `installer_url` / `installer_size_bytes` / `installer_sha256` 字段；软件内一键更新继续使用绿色 ZIP（兼容 v1.10 / v1.11 客户端），官网主下载按钮改为安装包，同时保留「绿色免安装版（ZIP）」入口与 SmartScreen「更多信息 → 仍要运行」说明。 |
 | **延续 v1.11.0 功能** | 尖脊字（广告尖脊 / 尖鼓：发光字面板与立体字正面起脊）、服务器令牌验证（5 天有效期，到期重新联网验证）、一键自动更新、S 形柔弧 / 圆弧 / 直线斜切倒角、本地字库、弧形排版、参数预设等全部保留。 |

@@ -800,10 +800,20 @@ class Viewport(QOpenGLWidget):
 
     # ------------------------------------------------------------ GL 生命周期
     def initializeGL(self):
-        self._gl = self.context().functions()
+        ctx = self.context()
+        fmt = ctx.format() if ctx is not None else None
+        ver = tuple(fmt.version()) if fmt is not None else (0, 0)
+        if ctx is None or not ctx.isValid() or ver < (3, 3):
+            self._ctx_ready = False
+            self._gl = None
+            return
+        self._gl = ctx.functions()
         self._prog_bg = self._make_prog(VS_BG, FS_BG)
         self._prog_mesh = self._make_prog(VS_MESH, FS_MESH)
         self._prog_line = self._make_prog(VS_LINE2, FS_LINE2)
+        if not (self._prog_bg.isLinked() and self._prog_mesh.isLinked() and self._prog_line.isLinked()):
+            self._ctx_ready = False
+            return
         self._vao_bg = QOpenGLVertexArrayObject(self); self._vao_bg.create()
         self._vao = QOpenGLVertexArrayObject(self); self._vao.create()
         self._vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer); self._vbo.create()

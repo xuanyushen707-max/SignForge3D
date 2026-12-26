@@ -273,6 +273,8 @@ class ReportDialog(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self, parent=None):
         super().__init__(parent)
+        if th.theme_mode() != "dark":
+            th.set_theme_mode("dark")
         self.state = AppState(self)
         self.setWindowTitle("SignForge 3D — 参数化发光字与多色标识建模")
         self.setMinimumSize(1240, 760)
@@ -282,7 +284,8 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._wire()
         self._shortcuts()
-        self.state.set_theme("dark")
+        # 启动主题已在 main.py 中预设为深色；这里只同步设置项，不再重复应用全局 QSS 与全量主题重绘（显著加快启动）
+        self.state.settings["theme"] = "dark"
         self.nav.setCurrent(0, emit=False)
         self.stack.setCurrentIndex(0)
         # 启动即加载默认发光字项目并生成真实模型

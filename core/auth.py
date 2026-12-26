@@ -24,7 +24,16 @@ AUTH_URL_ENV = "SIGNFORGE_AUTH_URL"
 LICENSE_DIR_ENV = "SIGNFORGE_LICENSE_DIR"
 SITE_BASE_URL = "https://yudian.runs-on.dev"
 SITE_CONFIG_URL = SITE_BASE_URL + "/config.js"
+# 官方 config.js 与多个静态镜像（防止部分网络无法访问 GitHub Pages / raw.githubusercontent）
+CONFIG_URLS = [
+    SITE_CONFIG_URL,
+    "https://cdn.jsdelivr.net/gh/xuanyushen707-max/xuanyushen707-max.github.io@main/config.js",
+    "https://fastly.jsdelivr.net/gh/xuanyushen707-max/xuanyushen707-max.github.io@main/config.js",
+    "https://raw.githubusercontent.com/xuanyushen707-max/xuanyushen707-max.github.io/main/config.js",
+]
+# 所有静态镜像都不可用时依次尝试的直连 / 最近一次可用隧道地址
 FALLBACK_API_BASES = [
+    "https://5wl8nz-ip-39-106-58-141.tunnelmole.net/functions/v1/app",
     "http://39.106.58.141:8080/functions/v1/app",
 ]
 USER_AGENT = "SignForge3D-Auth/1.0"
@@ -233,15 +242,19 @@ def resolve_api_bases(timeout: float = 6.0, progress=None) -> list[str]:
             base += "/functions/v1/app"
         return [base]
     bases: list[str] = []
-    try:
-        if progress:
-            progress("正在获取羽电科技服务器地址…")
-        raw = _http_get(f"{SITE_CONFIG_URL}?t={int(time.time())}", timeout=timeout)
-        base = parse_api_base_from_config(raw.decode("utf-8", errors="ignore"))
-        if base:
-            bases.append(base)
-    except Exception:
-        pass
+    ts = int(time.time())
+    for cfg_url in CONFIG_URLS:
+        try:
+            if progress:
+                progress("正在获取羽电科技服务器地址…")
+            sep = "&" if "?" in cfg_url else "?"
+            raw = _http_get(f"{cfg_url}{sep}t={ts}", timeout=timeout)
+            base = parse_api_base_from_config(raw.decode("utf-8", errors="ignore"))
+            if base and base not in bases:
+                bases.append(base)
+                break
+        except Exception:
+            continue
     for b in FALLBACK_API_BASES:
         if b not in bases:
             bases.append(b)

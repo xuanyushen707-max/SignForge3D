@@ -1,6 +1,6 @@
 ; SignForge 3D Windows 安装包（Inno Setup 6）
 #define MyAppName "SignForge 3D"
-#define MyAppVersion "1.11.1"
+#define MyAppVersion "1.11.2"
 #define MyAppPublisher "羽电工作室（YU DIAN GONG ZUO SHI）"
 #define MyAppURL "https://yudian.runs-on.dev/services/software"
 #define MyAppExeName "SignForge3D.exe"
@@ -14,17 +14,17 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
-VersionInfoVersion=1.11.1.0
+VersionInfoVersion=1.11.2.0
 VersionInfoCompany=羽电工作室
 VersionInfoDescription=SignForge 3D 安装程序
 VersionInfoProductName=SignForge 3D
-VersionInfoProductVersion=1.11.1
+VersionInfoProductVersion=1.11.2
 DefaultDirName={autopf}\SignForge3D
 DefaultGroupName=SignForge 3D
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=SignForge3D-Setup-v1.11.1
+OutputBaseFilename=SignForge3D-Setup-v1.11.2
 SetupIconFile=..\assets\signforge.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
@@ -37,6 +37,9 @@ MinVersion=10.0
 CloseApplications=yes
 RestartApplications=no
 SetupLogging=yes
+; 本安装包为当前用户安装（PrivilegesRequired=lowest，不提权、只写用户目录与桌面/开始菜单），
+; 关闭 Inno 6.7 的 RedirectionGuard，避免桌面/文档位于重定向目录或目录联接（OneDrive / 用户目录迁移）时无法创建快捷方式。
+RedirectionGuard=no
 UsePreviousAppDir=yes
 DisableDirPage=no
 

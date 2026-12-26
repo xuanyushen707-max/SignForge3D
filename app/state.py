@@ -86,17 +86,24 @@ class AppState(QObject):
         self._bridge = _BuildBridge(self)
         self._bridge.progress.connect(self._on_worker_progress)
         self._bridge.done.connect(self._on_worker_done)
-        # 后台预热本地字库（不阻塞启动），完成后刷新字体列表并通知各面板
+        # 后台预热本地字库：延迟到主界面首帧显示后再开始，避免首次启动（无字体缓存）时抢占 CPU/GIL 拖慢打开速度
         self._fonts_bridge = _FontsBridge(self)
         self._fonts_bridge.done.connect(self._on_local_fonts_ready)
+        self._font_warm_started = False
+        QTimer.singleShot(2600, self._start_font_warm)
+        self._pending_theme = th.theme_mode()
+        self.mount_editor = {"type": "through", "diameter": 3.4, "depth": 1.2, "cb_diameter": 6.2, "cb_depth": 1.2}
+        self.side_hole_editor = {"diameter": 5.0}
+
+    def _start_font_warm(self):
+        if self._font_warm_started:
+            return
+        self._font_warm_started = True
         try:
             from core import fonts as _fonts
             _fonts.warm_local_fonts_async(lambda: self._fonts_bridge.done.emit())
         except Exception:
             pass
-        self._pending_theme = th.theme_mode()
-        self.mount_editor = {"type": "through", "diameter": 3.4, "depth": 1.2, "cb_diameter": 6.2, "cb_depth": 1.2}
-        self.side_hole_editor = {"diameter": 5.0}
 
     def _on_local_fonts_ready(self):
         try:
