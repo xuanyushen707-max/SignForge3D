@@ -288,12 +288,21 @@ class MainWindow(QMainWindow):
         # 启动即加载默认发光字项目并生成真实模型
         QTimer.singleShot(60, lambda: self.state.new_document("letters"))
         QTimer.singleShot(120, self._apply_dwm)
+        # 启动后自动联网检查更新（有新版弹窗一键更新，无新版静默跳过）
+        QTimer.singleShot(2400, self._auto_check_update)
         self._apply_root_theme()
         self._update_title()
 
     def _apply_root_theme(self):
         self._root.setStyleSheet("#ambientRoot { background: transparent; }")
         self._root.update()
+
+    def _auto_check_update(self):
+        try:
+            from . import update_ui
+            update_ui.check_async(self, self.state, manual=False)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 图标 / DWM
     def _build_icon(self):

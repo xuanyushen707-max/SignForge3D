@@ -9,14 +9,24 @@
 
 ## 下载安装（Windows 10/11 64 位）
 
-- **直接下载安装包（最新版）**：[GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 下载 `SignForge3D-v1.9.0-win64.zip`，解压后双击 `SignForge3D.exe` 即可使用（绿色版，无需安装）。
+- **直接下载安装包（最新版）**：[GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 下载 `SignForge3D-v1.10.0-win64.zip`，解压后双击 `SignForge3D.exe` 即可使用（绿色版，无需安装）。
 - **使用手册**：[使用说明.md](使用说明.md)（安装启动、各模块建模步骤、打印机选择、导出、Bambu Studio 一键打印、FAQ）。
 - **许可**：个人、工作室、商铺可免费使用（含店铺经营生产），**禁止二次售卖**（禁止转售安装包 / 源码、付费分发、上架收费平台等），详见 [LICENSE](LICENSE)。
 - **开源仓库**：<https://github.com/xuanyushen707-max/SignForge3D>
 
 ---
 
-## 0. v1.9 新增功能（本轮迭代）
+## 0. v1.10 新增功能（本轮迭代）
+
+| 功能 | 说明 |
+| --- | --- |
+| **修复：尖角字开关“没反应” + 尖角效果升级** | ① 修复 `AppState.set_param` 中撤销状态信号早于参数写入的问题：此前点击开关立即被面板同步弹回关闭，再点一次又取消参数，表现为“摁了开关字体没变化”；现点击后开关保持开启、模型立即变化并保持可撤销。② 重写 `apply_sharp_corners`：先用简化轮廓识别主要拐角 / 曲率峰值（黑体直角与花体曲线端点均能识别），再在原轮廓最近顶点沿外法线拉出尖角——花体 `Dream` 与黑体 `羽电` 开启后均有明显外扩（+7–9 mm）；默认尖角长度 5 mm，可调 1–10 mm。 |
+| **倒角确认：超圆润 + 直斜角（旧版最多 8 段问题说明）** | 群友截图“最高只有 8 段、搞不成圆润效果”来自旧版（v1.7 及以前，分段上限 8）；自 v1.8 起已升级为 **S 形柔弧（五次平滑曲线、G2 曲率连续，最圆润）/ 圆弧过渡（真实 1/4 圆弧）/ 直线斜切（单段 45° 直斜角）**，新增自动平滑分段（约 0.11 mm 弦长自动 6–24 段）与解析平滑法线、任意带孔字形完整倒角。升级到 v1.10 即可使用（内置自动更新）。 |
+| **新增：启动自动联网检查更新 + 一键更新** | 新增 `core/updater.py` 与 `app/update_ui.py`：每次打开软件 2.4 秒后后台联网检查官网更新清单 `https://yudian.runs-on.dev/signforge/latest.json`（失败自动回退 GitHub Releases API）；**发现新版本**弹窗显示版本号 / 更新说明 / 体积，点击「一键更新」自动下载（进度、速度、可取消）→ 校验大小与 SHA-256 → 安全解压 → 生成更新批处理（等待旧进程退出 → robocopy 覆盖安装目录 → 启动新版本）→ 软件自动重启；**已是最新则静默跳过**，不打扰使用。源码运行模式引导前往发布页。设置页新增「软件更新」卡片：当前版本、更新清单地址、启动自动检查开关、立即检查新版本、官网软件页 / GitHub 发布页按钮。 |
+| **官网软件页上线下载与自动更新** | 羽电科技官网（`https://yudian.runs-on.dev/services/software`）SignForge 3D 专区新增「下载 SignForge 3D」卡片：动态读取 `/signforge/latest.json` 显示最新版本 / 大小 / 更新说明，提供立即下载、更新日志 / 历史版本、GitHub 仓库按钮，并补充了本地字库、尖角字、真实倒角、LED 单向倒钩卡扣、42 款打印机预设等真实功能说明与下载/自动更新 FAQ。 |
+| **验证与发布** | 核心测试 `pytest tests/test_core.py -q` **79 passed**（新增更新器测试：版本比较、清单解析、GitHub 回退、本地 HTTP 下载校验、SHA-256 拒绝、Zip Slip 防护、更新脚本生成）；界面端到端 `python tests/ui_e2e.py` **243 passed, 0 failed**（新增：尖角字开关真实点击保持开启并明显改变模型（发光字 + 立体字默认花体 Dream）、设置页更新卡片 / 自动检查开关、新版本提示框、更新清单默认地址）；打包版 `--smoke` 通过；GitHub Release v1.10.0。 |
+
+## 0. v1.9 新增功能（v1.9）
 
 | 功能 | 说明 |
 | --- | --- |

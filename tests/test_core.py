@@ -1369,3 +1369,73 @@ def test_local_font_library_and_sharp_style():
     fl = next(f for f in loc if not f.get("cjk"))
     rsl = build_solid({**default_solid_params(), "font_id": fl["id"], "text": "Local", "height": 60.0, "sharp_enabled": True, "sharp_length": 2.0}, pr)
     assert rsl.ok and all(x.watertight for x in rsl.parts)
+
+
+def test_updater_versions_manifest_download_and_apply(tmp_path, monkeypatch):
+    """联网更新：版本比较、清单解析、下载校验（大小/SHA-256）、解压防穿越、更新批处理脚本生成。"""
+    import hashlib, json, threading, zipfile as _zip
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from core import updater
+    assert updater.parse_version("v1.10.0") == (1, 10, 0) and updater.parse_version("1.9.0") == (1, 9, 0)
+    assert updater.is_newer("1.10.0", "1.9.0") and updater.is_newer("v2.0.0", "1.10.0")
+    assert not updater.is_newer("1.9.0", "1.10.0") and not updater.is_newer("1.10.0", "1.10.0")
+    # GitHub Release 回退解析
+    gh = updater._manifest_from_github_release({"tag_name": "v1.10.0", "body": "notes", "draft": False,
+        "html_url": "https://github.com/x/y/releases/tag/v1.10.0",
+        "assets": [{"name": "SignForge3D-v1.10.0-win64.zip", "browser_download_url": "https://dl/a.zip", "size": 10, "digest": "sha256:ABCD"}]})
+    assert gh and gh["version"] == "1.10.0" and gh["download_url"] == "https://dl/a.zip" and gh["sha256"] == "abcd" and gh["source"] == "github"
+    # 构造假更新包
+    zip_path = tmp_path / "SignForge3D-v1.10.0-win64.zip"
+    with _zip.ZipFile(zip_path, "w") as z:
+        z.writestr("SignForge3D/SignForge3D.exe", b"new-exe-binary")
+        z.writestr("SignForge3D/_internal/app.txt", "new-data")
+    data = zip_path.read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+        def do_GET(self):
+            if self.path.startswith("/latest.json"):
+                body = json.dumps({"version": "v1.10.0", "notes": "test-notes",
+                                   "download_url": f"http://127.0.0.1:{port}/SignForge3D-v1.10.0-win64.zip",
+                                   "size_bytes": len(data), "sha256": sha, "release_page": "https://example.test/rel"}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+            elif self.path.startswith("/SignForge3D-v1.10.0-win64.zip"):
+                self.send_response(200); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+            else:
+                self.send_response(404); self.end_headers()
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    port = srv.server_address[1]
+    th_ = threading.Thread(target=srv.serve_forever, daemon=True); th_.start()
+    try:
+        murl = f"http://127.0.0.1:{port}/latest.json"
+        info = updater.check_for_update("1.9.0", manifest_url=murl)
+        assert info and info["version"] == "1.10.0" and info["sha256"] == sha and info["source"] == "manifest" and info["current_version"] == "1.9.0"
+        assert updater.check_for_update("1.10.0", manifest_url=murl) is None       # 已是最新 → 跳过
+        dst = tmp_path / "dl" / "update.zip"
+        seen = []
+        got = updater.download_update(info, str(dst), progress=lambda d, t: seen.append((d, t)))
+        assert os.path.isfile(got) and os.path.getsize(got) == len(data) and seen and seen[-1][0] == len(data)
+        bad = dict(info); bad["sha256"] = "0" * 64
+        with pytest.raises(updater.UpdaterError):
+            updater.download_update(bad, str(tmp_path / "dl" / "bad.zip"))
+        evil = tmp_path / "evil.zip"
+        with _zip.ZipFile(evil, "w") as z:
+            z.writestr("../evil.txt", "x")
+        with pytest.raises(updater.UpdaterError):
+            updater.extract_update(str(evil), str(tmp_path / "stage_evil"))
+        app_dir = updater.extract_update(str(dst), str(tmp_path / "stage"))
+        assert os.path.isfile(os.path.join(app_dir, "SignForge3D.exe")) and os.path.isfile(os.path.join(app_dir, "_internal", "app.txt"))
+        bat = updater.write_apply_script(app_dir, str(tmp_path / "target"), pid=12345, script_dir=str(tmp_path / "upd"))
+        txt = open(bat, encoding="utf-8").read()
+        assert "robocopy" in txt.lower() and "12345" in txt and "SignForge3D.exe" in txt and 'start ""' in txt.lower()
+        # 更新源不可达 → 抛 UpdaterError（屏蔽 GitHub 回退避免外网）
+        monkeypatch.setattr(updater, "GITHUB_LATEST_API", "http://127.0.0.1:9/gh.json")
+        with pytest.raises(updater.UpdaterError):
+            updater.fetch_manifest(manifest_url="http://127.0.0.1:9/none.json", timeout=1.0)
+    finally:
+        srv.shutdown()
+        srv.server_close()

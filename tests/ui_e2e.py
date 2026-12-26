@@ -4,6 +4,7 @@ import os, sys, time, shutil, json, zipfile
 import numpy as _np
 sys.path.insert(0, r"D:\SignForge3D")
 os.chdir(r"D:\SignForge3D")
+os.environ["SIGNFORGE_NO_UPDATE_CHECK"] = "1"
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QTimer, QEventLoop, QPointF
 from PySide6.QtGui import QSurfaceFormat
@@ -848,7 +849,7 @@ from core import presets as _presets
 from core.export3mf import estimate_material as _est_mat
 from core.project import APP_VERSION as _AV18
 
-check("版本号升级为 v1.9.0", _AV18 == "1.9.0", _AV18)
+check("版本号升级为 v1.10.0", _AV18 == "1.10.0", _AV18)
 check("液态玻璃环境背景根容器已启用", win._root.__class__.__name__ == "AmbientWidget" and hasattr(_glass, "paint_glass") and hasattr(_glass, "paint_ambient"))
 check("液态玻璃主题令牌完整（深/浅色均含环境光斑令牌）",
       all(hasattr(theme.DARK, k) and hasattr(theme.LIGHT, k) for k in ("orb1", "orb2", "orb3", "orb4", "ambient_top", "ambient_mid", "ambient_bot")))
@@ -1081,6 +1082,50 @@ check("立体字尖角字风格：水密生成 + 解析法线/倒角兼容",
       res is not None and res.ok and all(pt.watertight for pt in res.parts) and any(i.code == "sharp_style" for i in res.issues), str(res.size if res else None))
 _probs = _fonts.validate_font_catalog([f for f in _lp_fonts if f.get("local")][:6] + _fonts.art_fonts()[:3])
 check("字体校验（本地字库抽样 + 内置艺术字体）：全部可加载且能提取字形", _probs == [], str(_probs[:4]))
+# 8) 尖角字开关真实点击（修复“摁了开关没变化”）+ 自动更新 UI
+st.new_document("letters"); res = wait_build(20000); _s0 = res.size
+_lp = win.page_modeling.panel; _tg = _lp._controls.get("sharp_enabled")
+if _tg is not None and _tg.isChecked():
+    _tg.click(); pump(100); res = wait_build(20000)
+_tg.click(); pump(150)
+check("点击尖角字开关后保持开启（不再弹回关闭）", _tg.isChecked() and st.params.get("sharp_enabled") is True,
+      f"checked={_tg.isChecked()} param={st.params.get('sharp_enabled')}")
+res = wait_build(25000)
+check("发光字开启尖角字后模型明显变化（尺寸外扩 ≥ 3mm + 水密）",
+      res.ok and res.size[0] > _s0[0] + 3.0 and all(pt.watertight for pt in res.parts if pt.printable), f"{_s0} -> {res.size if res else None}")
+st.new_document("solid"); res = wait_build(25000); _s1 = res.size
+_sp = win.page_solid.panel; _ts = _sp._controls.get("sharp_enabled")
+if _ts is not None and _ts.isChecked():
+    _ts.click(); pump(100); res = wait_build(25000)
+_ts.click(); pump(150)
+check("点击立体字尖角字开关后保持开启", _ts.isChecked() and st.params.get("sharp_enabled") is True)
+res = wait_build(35000)
+check("立体字默认花体 Dream 开启尖角字后也有明显变化（修复之前无变化）",
+      res.ok and res.size[0] > _s1[0] + 3.0 and all(pt.watertight for pt in res.parts), f"{_s1} -> {res.size if res else None}")
+
+from core import updater as _upd
+_ps = win.page_settings
+check("设置页新增软件更新卡片（当前版本 / 自动检查开关 / 立即检查 / 官网与发布页）",
+      hasattr(_ps, "tg_auto_update") and hasattr(_ps, "btn_check_update") and hasattr(_ps, "lbl_up_cur")
+      and st.settings.get("auto_update_check") is True and _AV18 in _ps.lbl_up_cur.text())
+_ps.tg_auto_update.setChecked(False); pump(80)
+_auto_off = st.settings.get("auto_update_check") is False
+_ps.tg_auto_update.setChecked(True); pump(80)
+_auto_on = st.settings.get("auto_update_check") is True
+check("启动时自动检查更新开关可切换并持久化到设置", _auto_off and _auto_on)
+from app.update_ui import UpdatePromptDialog as _UPD
+_info_u = {"version": "99.0.0", "current_version": _AV18, "notes": "更新说明：新增功能与修复", "download_url": "https://example.test/a.zip",
+           "release_page": "https://example.test/r", "size_bytes": 12345678, "source": "manifest"}
+_dlg_u = _UPD(_info_u, win)
+_txts = [lb.text() for lb in _dlg_u.findChildren(_QLabel)]
+check("新版本提示框：显示新版本号 / 更新说明 / 一键更新（或前往下载）按钮",
+      "99.0.0" in _dlg_u.windowTitle() or any("99.0.0" in t for t in _txts)
+      and any("更新说明" in t for t in _txts) and _dlg_u.btn_update.text() in ("一键更新", "前往下载"),
+      f"{_dlg_u.windowTitle()} / {_dlg_u.btn_update.text()}")
+_dlg_u.close()
+check("更新清单默认地址为羽电科技官网（GitHub API 回退）",
+      _upd.MANIFEST_URL == "https://yudian.runs-on.dev/signforge/latest.json" and "api.github.com" in _upd.GITHUB_LATEST_API
+      and any(k == "github_api" for k, _ in _upd.manifest_candidates()))
 st.new_document("letters"); res = wait_build(20000)
 
 print(f"\n==== RESULT: {ok_count} passed, {len(fail)} failed ====")

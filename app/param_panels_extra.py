@@ -89,8 +89,8 @@ class SolidParamsPanel(_BasePanel):
         card.add_widget(seg_arc)
         # ---- 尖角字风格（外轮廓凸角拉出尖角）
         self.bind_toggle(card, "sharp_enabled", "尖角字风格（锐角）",
-                         "把每个字外轮廓的凸角沿角平分线向外拉出尖角（笔画弧线与内孔保持原样），做出锐利硬朗的尖角字效果")
-        self.bind_slider(card, "sharp_length", "尖角长度", 0.5, 8.0, 0.1, 1, "mm", "尖角伸出长度；建议 2–5 mm，过长时细尖角可能不易打印")
+                         "把每个字外轮廓的主要拐角与曲线峰值沿外法线向外拉出尖角（内孔保持原样），黑体直角与花体曲线字体均有明显尖角效果")
+        self.bind_slider(card, "sharp_length", "尖角长度", 1.0, 10.0, 0.5, 1, "mm", "尖角伸出长度；默认 5 mm 效果明显，建议 3–8 mm，过长时细尖角可能不易打印")
         # ---- 图纸导入自动生成（DXF）
         row_o = QWidget(card); ol = QHBoxLayout(row_o); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(6)
         self.btn_outline = FluentButton("导入 DXF 图纸自动生成…", "secondary", "import", row_o, height=30)

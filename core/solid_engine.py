@@ -36,7 +36,7 @@ def default_solid_params() -> dict:
         "arc_radius": 300.0,
         "arc_dir": "up",
         "sharp_enabled": False,
-        "sharp_length": 3.0,
+        "sharp_length": 5.0,
         "scale": 1.0,
         "use_advance": True,
         "thickness": 14.0,
@@ -880,7 +880,7 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
     # 尖角字风格：外轮廓凸角向外拉出尖角（内孔与圆滑弧线保持原样）
     if params.get("sharp_enabled") and placed:
         from .geom2d import apply_sharp_corners
-        L_sh = max(0.2, min(12.0, float(params.get("sharp_length", 3.0) or 3.0)))
+        L_sh = max(0.5, min(16.0, float(params.get("sharp_length", 5.0) or 5.0)))
         for g in placed:
             ng = apply_sharp_corners(g["geom"], L_sh)
             if ng is not None and not ng.is_empty:

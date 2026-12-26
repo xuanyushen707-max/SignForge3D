@@ -147,47 +147,87 @@ def apply_arc_layout(placed: list[dict], radius: float, direction: str = "up", r
     return result
 
 
-def _spike_ring(ring: list[tuple[float, float]], length: float, min_turn_deg: float = 26.0):
-    """把环上足够尖的凸角沿外角平分线向外拉出尖角（返回新顶点表）。"""
+def _signed_area2(ring: list[tuple[float, float]]) -> float:
+    return sum(ring[i][0] * ring[(i + 1) % len(ring)][1] - ring[(i + 1) % len(ring)][0] * ring[i][1] for i in range(len(ring)))
+
+
+def _spike_ring(ring: list[tuple[float, float]], length: float, min_turn_deg: float = 32.0):
+    """尖角字轮廓处理：先在简化轮廓上识别主要拐角 / 曲率峰值（拐角与花体曲线端点都能识别），
+    再在原轮廓最近顶点沿局部外法线向外拉出尖角。返回 (新顶点表, 尖角数量)。"""
     n = len(ring)
     if n < 3:
-        return ring
-    out = []
-    min_turn = math.radians(max(1.0, min_turn_deg))
-    for i in range(n):
-        px, py = ring[(i - 1) % n]
-        cx, cy = ring[i]
-        nx, ny = ring[(i + 1) % n]
+        return ring, 0
+    tol = max(0.6, min(4.0, length * 0.85))
+    try:
+        sp = Polygon(ring).simplify(tol, preserve_topology=True)
+        if sp.geom_type != "Polygon" or sp.is_empty:
+            return ring, 0
+        coarse = [(float(x), float(y)) for x, y in list(sp.exterior.coords)[:-1]]
+    except Exception:
+        return ring, 0
+    if _signed_area2(coarse) < 0:
+        coarse.reverse()
+    m = len(coarse)
+    if m < 3:
+        return ring, 0
+    min_turn = math.radians(max(5.0, min_turn_deg))
+    targets = []
+    used = set()
+    for i in range(m):
+        px, py = coarse[(i - 1) % m]
+        cx, cy = coarse[i]
+        nx, ny = coarse[(i + 1) % m]
         e1x, e1y = cx - px, cy - py
         e2x, e2y = nx - cx, ny - cy
-        l1 = math.hypot(e1x, e1y)
-        l2 = math.hypot(e2x, e2y)
+        l1, l2 = math.hypot(e1x, e1y), math.hypot(e2x, e2y)
         if l1 < 1e-9 or l2 < 1e-9:
-            out.append((cx, cy))
             continue
         u1x, u1y = e1x / l1, e1y / l1
         u2x, u2y = e2x / l2, e2y / l2
-        cross = u1x * u2y - u1y * u2x
+        cr = u1x * u2y - u1y * u2x
         dot = max(-1.0, min(1.0, u1x * u2x + u1y * u2y))
-        turn = math.atan2(cross, dot)
-        # 仅外凸角（环按逆时针，cross>0）且转角达到阈值 → 拉出尖角
-        if cross > 0 and turn >= min_turn:
-            n1x, n1y = -u1y, u1x      # 左法线（指向内部）
-            n2x, n2y = -u2y, u2x
-            bx, by = n1x + n2x, n1y + n2y
-            bl = math.hypot(bx, by)
-            if bl > 1e-6:
-                ox, oy = -bx / bl, -by / bl    # 外向角平分线
-                # 转角越尖，尖角略长（0.65~1.0 倍，限制 1.0）
-                scale = min(1.0, max(0.65, math.sin(turn * 0.5) * 1.1))
-                out.append((cx + ox * length * scale, cy + oy * length * scale))
-                continue
-        out.append((cx, cy))
-    return out
+        turn = math.atan2(cr, dot)
+        if cr <= 0.2 or turn < min_turn:
+            continue
+        # 最近原轮廓顶点
+        best_i, best_d = -1, 1e30
+        for j, (qx, qy) in enumerate(ring):
+            d = (qx - cx) ** 2 + (qy - cy) ** 2
+            if d < best_d:
+                best_d, best_i = d, j
+        if best_i < 0 or best_i in used:
+            continue
+        # 抑制相邻过近的尖角
+        if any((ring[best_i][0] - ring[k][0]) ** 2 + (ring[best_i][1] - ring[k][1]) ** 2 < (length * 0.6) ** 2 for k, _, _ in targets):
+            continue
+        qx, qy = ring[best_i]
+        ax, ay = ring[(best_i - 1) % n]
+        bx, by = ring[(best_i + 1) % n]
+        f1x, f1y = qx - ax, qy - ay
+        f2x, f2y = bx - qx, by - qy
+        ll1 = math.hypot(f1x, f1y) or 1.0
+        ll2 = math.hypot(f2x, f2y) or 1.0
+        # 逆时针轮廓的右法线即外法线
+        o1x, o1y = f1y / ll1, -f1x / ll1
+        o2x, o2y = f2y / ll2, -f2x / ll2
+        ox, oy = o1x + o2x, o1y + o2y
+        ol = math.hypot(ox, oy)
+        if ol < 1e-6:
+            ox, oy, ol = o1x, o1y, 1.0
+        ox /= ol
+        oy /= ol
+        targets.append((best_i, ox, oy))
+        used.add(best_i)
+    out = list(ring)
+    for idx, ox, oy in targets:
+        qx, qy = out[idx]
+        out[idx] = (qx + ox * length, qy + oy * length)
+    return out, len(targets)
 
 
-def apply_sharp_corners(geom, length: float, min_turn_deg: float = 26.0):
-    """尖角字风格：将字形（Multi）Polygon 外轮廓的凸角沿外角平分线拉出尖角；内孔与圆滑弧线保持不变。"""
+def apply_sharp_corners(geom, length: float, min_turn_deg: float = 32.0):
+    """尖角字风格：将字形（Multi）Polygon 外轮廓的主要凸角 / 曲率峰值沿外法线拉出尖角；内孔保持不变。
+    通过“简化轮廓识别关键点”同时兼容黑体直角与花体曲线，保证任何字体开启后都有明显尖角变化。"""
     L = float(length or 0.0)
     if geom is None or geom.is_empty or L <= 1e-6:
         return geom
@@ -195,15 +235,17 @@ def apply_sharp_corners(geom, length: float, min_turn_deg: float = 26.0):
     for poly in polygons_list(geom):
         try:
             ext = [(float(x), float(y)) for x, y in list(poly.exterior.coords)[:-1]]
-            # 统一外轮廓为逆时针（保证 cross>0 为外凸角）
-            if sum(ext[i][0] * ext[(i + 1) % len(ext)][1] - ext[(i + 1) % len(ext)][0] * ext[i][1] for i in range(len(ext))) < 0:
+            if _signed_area2(ext) < 0:
                 ext.reverse()
-            ext2 = _spike_ring(ext, L, min_turn_deg)
+            ext2, cnt = _spike_ring(ext, L, min_turn_deg)
+            if cnt <= 0:
+                out.append(poly)
+                continue
             holes = [[(float(x), float(y)) for x, y in list(r.coords)[:-1]] for r in poly.interiors]
             np_ = Polygon(ext2, holes)
             if not np_.is_valid:
                 np_ = polygonal(np_.buffer(0))
-            if np_.is_empty or np_.area <= poly.area * 0.9:
+            if np_.is_empty or np_.area <= poly.area * 0.95:
                 out.append(poly)
             else:
                 out.append(np_)

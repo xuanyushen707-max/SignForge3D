@@ -536,6 +536,27 @@ class SettingsPage(_Page):
         note_b = QLabel("顶部工具栏“Bambu Studio 打印”按钮会一键导出整体装配彩色 3MF 并调用 Bambu Studio 打开（自动识别 C:\\Program Files\\Bambu Studio 等常见安装位置与注册表）；未安装时会提示选择 bambu-studio.exe 并记住路径。在 Bambu Studio 中确认耗材颜色与打印参数后切片即可发送打印。", c_bs)
         note_b.setObjectName("muted"); note_b.setWordWrap(True); lbs.addWidget(note_b)
         scroll.vbox.addWidget(c_bs)
+        # ---- 软件更新（联网检查 + 一键更新）
+        from core import updater as _updater
+        from .. import update_ui as _update_ui
+        c_up = self.card(); lup = QVBoxLayout(c_up); lup.setContentsMargins(18, 16, 18, 16); lup.setSpacing(8)
+        t_up = QLabel("软件更新", c_up); t_up.setObjectName("sectionTitle"); lup.addWidget(t_up)
+        self.lbl_up_cur = QLabel(f"当前版本：v{APP_VERSION} · 官方更新清单：{_updater.MANIFEST_URL}", c_up)
+        self.lbl_up_cur.setObjectName("fieldLabel"); self.lbl_up_cur.setWordWrap(True); lup.addWidget(self.lbl_up_cur)
+        self.tg_auto_update = ToggleSwitch(c_up, bool(self.state.settings.get("auto_update_check", True)))
+        self.tg_auto_update.toggled.connect(lambda v: self.state.update_setting("auto_update_check", bool(v)))
+        lup.addWidget(make_toggle_row("启动时自动检查更新", self.tg_auto_update,
+                                      "打开软件后自动联网检查新版本：有新版本时弹窗并支持一键更新；没有新版本则静默跳过，不打扰使用", c_up))
+        row_up = QHBoxLayout(); row_up.setSpacing(8)
+        self.btn_check_update = FluentButton("立即检查新版本", "secondary", "refresh", c_up, height=34)
+        self.btn_check_update.clicked.connect(lambda: _update_ui.check_async(self.window(), self.state, manual=True))
+        b_site = FluentButton("访问官网软件页", "subtle", "projects", c_up, height=34)
+        b_site.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(_updater.SITE_SOFTWARE_URL)))
+        b_rel = FluentButton("GitHub 发布页", "ghost", "export", c_up, height=34)
+        b_rel.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(_updater.RELEASES_PAGE)))
+        row_up.addWidget(self.btn_check_update); row_up.addWidget(b_site); row_up.addWidget(b_rel); row_up.addStretch(1)
+        lup.addLayout(row_up)
+        scroll.vbox.addWidget(c_up)
         # ---- 关于与许可
         c3 = self.card(); l3 = QVBoxLayout(c3); l3.setContentsMargins(18, 16, 18, 16); l3.setSpacing(10)
         t3 = QLabel("关于与许可", c3); t3.setObjectName("sectionTitle"); l3.addWidget(t3)
@@ -555,7 +576,7 @@ class SettingsPage(_Page):
         l3.addWidget(_banner)
         info = QLabel(
             f"<b>SignForge 3D</b> v{APP_VERSION} · 参数化分体式发光字与多色标识建模软件<br><br>"
-            "界面：PySide6 原生控件自研 Fluent Design 风格（深色/浅色主题、圆角卡片、流畅动画）。<br>"
+            "界面：PySide6 原生控件自研 Apple Liquid Glass 液态玻璃风格（深色/浅色主题、圆角玻璃卡片、流畅动画）。<br>"
             "关于 QFluentWidgets：经核实其开源许可为 <b>GPLv3</b>（仅限非商业项目，闭源商业发布需购买商业授权，见 qfluentwidgets.com/price），"
             "不适合未来闭源商业发布，因此本软件不依赖、也未复制其组件源码，而是以 PySide6 原生自绘控件实现相同视觉风格。<br><br>"
             "几何内核：fontTools（字形轮廓）+ skia-pathops（非零环绕清理）+ shapely（二维布尔与缓冲偏移）+ manifold3d（实体内核与拉伸）+ 自研网格/校验模块。<br>"

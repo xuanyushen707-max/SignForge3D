@@ -54,7 +54,8 @@ class AppState(QObject):
         super().__init__(parent)
         self.printers: list[dict] = proj.load_printers()
         self.materials: list[dict] = proj.load_materials()
-        self.settings = {"autosave": True, "curve_tol": 0.03, "theme": "dark", "show_bounds": True, "bambu_studio_path": ""}
+        self.settings = {"autosave": True, "curve_tol": 0.03, "theme": "dark", "show_bounds": True, "bambu_studio_path": "",
+                         "auto_update_check": True, "update_manifest_url": ""}
         try:
             _saved = proj.load_settings()
             for _k in list(self.settings.keys()):
@@ -239,9 +240,11 @@ class AppState(QObject):
             return
         if obj[key] == value and type(obj[key]) is type(value):
             return
-        if undo:
-            self._push_undo(label or f"修改 {path}", path)
+        # 先留旧参数快照，再改值，最后才发 undoStateChanged —— 避免面板同步在改值前把开关/控件状态重置回旧值
+        _snap = deep_copy_params(self.params) if undo else None
         obj[key] = value
+        if undo:
+            self._push_undo(label or f"修改 {path}", path, _snapshot=_snap)
         self.dirty = True
         self.paramsChanged.emit(path)
         if rebuild:
@@ -249,7 +252,7 @@ class AppState(QObject):
         else:
             self.documentChanged.emit()
 
-    def _push_undo(self, label: str, path: str = ""):
+    def _push_undo(self, label: str, path: str = "", _snapshot=None):
         now = time.time()
         # 合并同一控件的连续拖动
         if path and self._undo and self._undo[-1][2] == path and (now - self._last_undo_time) < 1.5:
@@ -257,7 +260,7 @@ class AppState(QObject):
             self._redo.clear()
             self.undoStateChanged.emit()
             return
-        self._undo.append((label, deep_copy_params(self.params), path))
+        self._undo.append((label, _snapshot if _snapshot is not None else deep_copy_params(self.params), path))
         if len(self._undo) > 80:
             self._undo.pop(0)
         self._redo.clear()
