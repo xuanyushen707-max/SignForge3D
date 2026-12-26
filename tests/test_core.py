@@ -1321,35 +1321,62 @@ def test_bevel_soft_g2_auto_segments_and_all_glyphs():
 
 
 def test_local_font_library_and_sharp_style():
-    """本地字库（系统字体自动发现 + 全量字形校验）与尖角字风格（外轮廓凸角拉出尖角）。"""
+    """本地字库（系统字体自动发现 + 全量字形校验）与尖脊字（广告尖脊/尖鼓：正面从边缘向笔画中线隆起成脊）。"""
     import sys as _sys
     from shapely.geometry import box as _box
     from core import fonts as _fonts
-    from core.geom2d import apply_sharp_corners, polygons_list, polygonal
+    from core.ridge import ridge_mesh, ridge_slope, roof_reach, glyph_inscribed_radius
     from core.solid_engine import build_solid, default_solid_params
     pr = _printer()
-    # ---- 尖角字几何：矩形四角外扩成尖角，面积增大、外形扩大、合法
-    g = _box(0, 0, 10, 10)
-    gs = apply_sharp_corners(g, 2.0)
-    assert gs.is_valid and gs.area > g.area * 1.2
-    assert gs.bounds[0] < -0.5 and gs.bounds[1] < -0.5 and gs.bounds[2] > 10.5 and gs.bounds[3] > 10.5
-    # 最小转角阈值：直线上密集小转角（圆弧）不被误拉尖
-    assert apply_sharp_corners(g, 0.0) is g
-    # ---- 发光字 + 尖角字：水密、尺寸变大（尖角外扩）、字形数量不变
+    # ---- 尖脊几何：矩形条正面隆起成屋脊，外轮廓不变、峰高 = 设定尖脊高度、水密
+    g = _box(0, 0, 80, 12)
+    assert 5.5 < glyph_inscribed_radius(g) < 6.5 and 5.5 < roof_reach(g) < 6.5
+    k = ridge_slope(g, 4.0)
+    assert 0.6 < k < 0.75
+    from core.mesh import check_watertight_any, mesh_signed_volume
+    m = ridge_mesh(g, 0.0, 10.0, 4.0)
+    assert not m.is_empty and check_watertight_any(m)["watertight"]
+    b = m.bounds()
+    assert abs(b[0]) < 1e-3 and abs(b[3] - 80) < 1e-3 and abs(b[1]) < 1e-3 and abs(b[4] - 12) < 1e-3   # 外轮廓尺寸不变
+    assert abs(b[5] - 14.0) < 0.12                                   # 峰高 = 厚度顶 10 + 尖脊 4
+    pos = m.positions
+    edge_max = float(pos[pos[:, 1] <= 0.05][:, 2].max())             # 轮廓边缘高度 = 侧壁顶 10
+    mid_max = float(pos[(pos[:, 1] > 5.0) & (pos[:, 1] < 7.0)][:, 2].max())
+    assert abs(edge_max - 10.0) < 0.05 and mid_max > 13.8            # 中心线附近隆起接近峰高
+    assert mesh_signed_volume(m) > 80 * 12 * 10 + 80 * 12 * 1.5       # 加入尖脊后体积明显增加（三角屋脊 ≈ 0.5×底×峰高）
+    # 极薄/退化输入回退为普通拉伸且水密
+    tiny = _box(0, 0, 2, 0.2)
+    mt = ridge_mesh(tiny, 0.0, 5.0, 3.0)
+    assert not mt.is_empty and check_watertight_any(mt)["watertight"]
+    # ---- 发光字 + 尖脊字：水密、外轮廓不变、面板正面隆起 +4mm
     p0 = default_letter_params(); p0.update({"text": "羽电", "font_id": "msyhbd.ttc#0", "height": 100.0})
     r0 = build_letters(p0, pr)
-    p1 = {**p0, "sharp_enabled": True, "sharp_length": 3.0}
+    p1 = {**p0, "sharp_enabled": True, "sharp_length": 4.0}
     r1 = build_letters(p1, pr)
     assert r0.ok and r1.ok and len(r1.letters) == len(r0.letters) == 2
     assert all(x.watertight for x in r1.parts if x.printable)
-    assert r1.size[0] > r0.size[0] + 1.0 and any(i.code == "sharp_style" for i in r1.issues)
-    # ---- 立体字 + 尖角字 + 倒角：水密
-    s1 = default_solid_params(); s1.update({"text": "尖角字", "font_id": "msyhbd.ttc#0", "height": 80.0, "bold": 0.4,
-                                             "sharp_enabled": True, "sharp_length": 3.0})
+    assert abs(r1.size[0] - r0.size[0]) < 0.05 and abs(r1.size[1] - r0.size[1]) < 0.05
+    assert abs((r1.size[2] - r0.size[2]) - 4.0) < 0.15                # 面板正面抬升尖脊高度
+    assert any(i.code == "sharp_style" for i in r1.issues) and (r1.stats.get("ridge") or {}).get("height") == 4.0
+    f0 = [pt for pt in r0.parts if pt.kind == "face"]
+    f1 = [pt for pt in r1.parts if pt.kind == "face"]
+    assert f0 and f1 and abs((max(pt.mesh.bounds()[5] for pt in f1) - max(pt.mesh.bounds()[5] for pt in f0)) - 4.0) < 0.15
+    # 尖脊字可调整高度（2mm → 更矮）
+    r2 = build_letters({**p1, "sharp_length": 2.0}, pr)
+    assert r2.ok and abs((r2.size[2] - r0.size[2]) - 2.0) < 0.15
+    # ---- 立体字 + 尖脊字（及与倒角组合）：正面隆起、总厚度增加、水密
+    s0 = default_solid_params(); s0.update({"text": "尖脊字", "font_id": "msyhbd.ttc#0", "height": 80.0, "bold": 0.4})
+    rs0 = build_solid(s0, pr)
+    s1 = {**s0, "sharp_enabled": True, "sharp_length": 4.0}
     rs = build_solid(s1, pr)
-    assert rs.ok and all(x.watertight for x in rs.parts) and any(i.code == "sharp_style" for i in rs.issues)
-    rsb = build_solid({**s1, "bevel_enabled": True, "bevel_size": 1.0, "bevel_profile": "soft"}, pr)
+    assert rs0.ok and rs.ok and all(x.watertight for x in rs.parts) and any(i.code == "sharp_style" for i in rs.issues)
+    assert abs(rs.size[0] - rs0.size[0]) < 0.05 and abs(rs.size[1] - rs0.size[1]) < 0.05
+    assert abs((rs.size[2] - rs0.size[2]) - 4.0) < 0.15               # 立体厚度 14 + 尖脊 4 = 18
+    assert abs(rs.size[2] - 18.0) < 0.2 and (rs.stats.get("ridge") or {}).get("enabled") is True
+    rsb = build_solid({**s1, "bevel_enabled": True, "bevel_size": 1.0, "bevel_profile": "soft", "bevel_where": "both"}, pr)
     assert rsb.ok and all(x.watertight for x in rsb.parts)
+    rsf = build_solid({**s1, "bevel_enabled": True, "bevel_size": 1.0, "bevel_profile": "soft", "bevel_where": "front"}, pr)
+    assert rsf.ok and all(x.watertight for x in rsf.parts) and any(i.code == "ridge_bevel_note" for i in rsf.issues)
     # ---- 本地字库（仅 Windows）：自动发现 + 全部通过字形提取体检 + 可作为字体建模
     if _sys.platform != "win32":
         pytest.skip("本地字库枚举仅在 Windows 上测试")
@@ -1436,6 +1463,121 @@ def test_updater_versions_manifest_download_and_apply(tmp_path, monkeypatch):
         monkeypatch.setattr(updater, "GITHUB_LATEST_API", "http://127.0.0.1:9/gh.json")
         with pytest.raises(updater.UpdaterError):
             updater.fetch_manifest(manifest_url="http://127.0.0.1:9/none.json", timeout=1.0)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_token_auth_5_day_gate_and_server_activate(tmp_path, monkeypatch):
+    """令牌验证：首次无令牌需联网、服务器签发 5 天令牌、到期重新验证、异常与防篡改。"""
+    import base64, json, threading, time as _time
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from core import auth
+
+    monkeypatch.setenv("SIGNFORGE_LICENSE_DIR", str(tmp_path / "lic"))
+    monkeypatch.delenv("SIGNFORGE_SKIP_AUTH", raising=False)
+    monkeypatch.delenv("SIGNFORGE_AUTH_URL", raising=False)
+
+    st0 = auth.token_status()
+    assert not st0["valid"] and st0["reason"] == "missing" and not st0["exists"] and not st0["expired"]
+    assert auth.TOKEN_VALID_DAYS == 5 and auth.TOKEN_TTL_SECONDS == 5 * 86400
+    did = auth.get_device_id()
+    assert did.startswith("sf-") and len(did) >= 12 and auth.get_device_id() == did
+    assert auth.is_skipped() is False
+
+    # 官网 config.js 解析服务器地址
+    assert auth.parse_api_base_from_config(
+        'window.__YUDIAN_CONFIG__ = {"apiBase":"https://abc.tunnelmole.net/functions/v1/app"};'
+    ) == "https://abc.tunnelmole.net/functions/v1/app"
+    assert auth.parse_api_base_from_config('apiBase: "https://abc.example.com/"') == "https://abc.example.com/functions/v1/app"
+    assert auth.parse_api_base_from_config("") == ""
+    assert auth.format_remaining(5 * 86400).startswith("5 天")
+
+    requests = []
+    state = {"mode": "ok"}
+
+    def _b64(pid, iat, exp):
+        raw = json.dumps({"typ": "signforge3d", "did": pid, "iat": iat, "exp": exp, "jti": "t"}).encode()
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+        def _send(self, code, obj):
+            raw = json.dumps(obj).encode("utf-8")
+            self.send_response(code); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(n).decode("utf-8") or "{}")
+            if not self.path.endswith("/api/signforge/token"):
+                self._send(404, {"error": "not_found"}); return
+            requests.append(body)
+            mode = state["mode"]
+            if mode == "revoked":
+                self._send(403, {"error": "device_revoked"}); return
+            now = int(_time.time())
+            iat, exp = now, now + 5 * 86400
+            if mode == "expired":
+                iat, exp = now - 5 * 86400 - 10, now - 10
+            elif mode == "long":
+                exp = now + 10 * 86400
+            self._send(200, {"ok": True, "token": f"{_b64(body.get('device_id', ''), iat, exp)}.fakesig",
+                             "issued_at": iat, "expires_at": exp, "valid_days": 5,
+                             "device_id": body.get("device_id"), "server_time": "2026-12-26T00:00:00Z"})
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("SIGNFORGE_AUTH_URL", f"http://127.0.0.1:{port}/functions/v1/app")
+        msgs = []
+        st = auth.activate(timeout=5, progress=msgs.append)
+        assert st["valid"] and st["valid_days"] == 5 and st["device_id"] == did
+        assert abs((st["expires_at"] - st["issued_at"]) - 5 * 86400) <= 1
+        assert 5 * 86400 - 60 <= st["remaining_seconds"] <= 5 * 86400
+        assert requests and requests[0]["device_id"] == did and requests[0]["app_version"] == __import__("core.project", fromlist=["APP_VERSION"]).APP_VERSION
+        assert any("验证成功" in m for m in msgs)
+        assert os.path.isfile(os.path.join(str(tmp_path / "lic"), "license_token.json"))
+        assert os.path.isfile(os.path.join(str(tmp_path / "lic"), "device_id.txt"))
+        # 令牌 5 天到期后必须重新验证
+        st_exp = auth.token_status(now=st["expires_at"] + 1)
+        assert not st_exp["valid"] and st_exp["expired"] and st_exp["reason"] == "expired"
+        st_almost = auth.token_status(now=st["expires_at"] - 30)
+        assert st_almost["valid"] and st_almost["remaining_seconds"] == 30
+        st_clock = auth.token_status(now=st["issued_at"] - 2 * 86400)
+        assert not st_clock["valid"] and not st_clock["expired"] and st_clock["reason"] == "clock"
+        # 到期后重新连接服务器可再次获得 5 天
+        state["mode"] = "ok"
+        st2 = auth.activate(timeout=5)
+        assert st2["valid"] and len(requests) >= 2
+        # 设备标识被更改 / 令牌不匹配 → 本地校验失效
+        did_path = os.path.join(str(tmp_path / "lic"), "device_id.txt")
+        open(did_path, "w", encoding="utf-8").write("sf-otherdevice0001")
+        st_bad = auth.token_status()
+        assert not st_bad["valid"] and st_bad["reason"] == "invalid"
+        open(did_path, "w", encoding="utf-8").write(did)
+        assert auth.token_status()["valid"] is True
+        # 服务器返回异常：有效期过长 / 已过期 / 设备被禁用
+        state["mode"] = "long"
+        with pytest.raises(auth.AuthError):
+            auth.activate(timeout=5)
+        state["mode"] = "expired"
+        with pytest.raises(auth.AuthError):
+            auth.activate(timeout=5)
+        state["mode"] = "revoked"
+        with pytest.raises(auth.AuthError) as ei:
+            auth.activate(timeout=5)
+        assert "禁用" in str(ei.value)
+        # 服务器不可达
+        monkeypatch.setenv("SIGNFORGE_AUTH_URL", "http://127.0.0.1:9/functions/v1/app")
+        with pytest.raises(auth.AuthError):
+            auth.activate(timeout=1)
+        # 跳过开关 + 清理
+        monkeypatch.setenv("SIGNFORGE_SKIP_AUTH", "1")
+        assert auth.is_skipped() is True
+        auth.clear_license()
+        assert auth.token_status()["reason"] == "missing"
     finally:
         srv.shutdown()
         srv.server_close()

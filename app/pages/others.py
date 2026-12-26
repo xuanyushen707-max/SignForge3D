@@ -556,6 +556,15 @@ class SettingsPage(_Page):
         b_rel.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(_updater.RELEASES_PAGE)))
         row_up.addWidget(self.btn_check_update); row_up.addWidget(b_site); row_up.addWidget(b_rel); row_up.addStretch(1)
         lup.addLayout(row_up)
+        # 令牌验证状态（5 天有效期，到期后需重新连接服务器验证）
+        self.lbl_auth = QLabel("", c_up)
+        self.lbl_auth.setObjectName("fieldLabel"); self.lbl_auth.setWordWrap(True); lup.addWidget(self.lbl_auth)
+        row_auth = QHBoxLayout(); row_auth.setSpacing(8)
+        self.btn_reverify = FluentButton("重新验证令牌", "secondary", "lock", c_up, height=34)
+        self.btn_reverify.clicked.connect(self._reverify_token)
+        row_auth.addWidget(self.btn_reverify); row_auth.addStretch(1)
+        lup.addLayout(row_auth)
+        self._update_auth_label()
         scroll.vbox.addWidget(c_up)
         # ---- 关于与许可
         c3 = self.card(); l3 = QVBoxLayout(c3); l3.setContentsMargins(18, 16, 18, 16); l3.setSpacing(10)
@@ -609,6 +618,40 @@ class SettingsPage(_Page):
         self.tg_auto.blockSignals(True); self.tg_auto.setChecked(v); self.tg_auto._pos = 1.0 if v else 0.0; self.tg_auto.blockSignals(False); self.tg_auto.update()
         self._syncing = False
         self._sync_bambu()
+        self._update_auth_label()
+
+    def _update_auth_label(self):
+        from core import auth as _auth
+        if not hasattr(self, "lbl_auth"):
+            return
+        try:
+            if _auth.is_skipped():
+                self.lbl_auth.setText("令牌验证：当前为开发 / 自检模式（已跳过服务器令牌验证）")
+                return
+            st = _auth.token_status()
+            if st["valid"]:
+                self.lbl_auth.setText(
+                    f"令牌验证：✓ 已通过 · 有效期至 {_auth.format_time(st['expires_at'])}"
+                    f"（剩余 {_auth.format_remaining(st['remaining_seconds'])}，到期后需重新连接服务器验证）")
+            elif st["expired"]:
+                self.lbl_auth.setText(f"令牌验证：✗ 已过期（{_auth.format_time(st['expires_at'])} 到期），请点击「重新验证令牌」连接服务器")
+            else:
+                self.lbl_auth.setText("令牌验证：未完成，请点击「重新验证令牌」连接羽电科技服务器（验证后有效期 5 天）")
+        except Exception as exc:
+            self.lbl_auth.setText(f"令牌验证：状态读取失败（{exc}）")
+
+    def _reverify_token(self):
+        from .. import auth_ui as _auth_ui
+        from ..widgets import show_toast as _toast
+        from core import auth as _auth
+        _auth_ui.prompt_verify(self.window())
+        self._update_auth_label()
+        st = _auth.token_status()
+        if st.get("valid"):
+            try:
+                _toast(self.window(), f"令牌验证成功，有效期至 {_auth.format_time(st['expires_at'])}", "success")
+            except Exception:
+                pass
 
     def _sync_bambu(self):
         from core import bambu_studio

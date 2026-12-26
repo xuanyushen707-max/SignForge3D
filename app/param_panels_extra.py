@@ -87,10 +87,10 @@ class SolidParamsPanel(_BasePanel):
         seg_arc.changed.connect(lambda k: (not self._syncing) and st.set_param("arc_dir", k, "切换弧形方向", debounce=20))
         self._controls["arc_dir"] = seg_arc
         card.add_widget(seg_arc)
-        # ---- 尖角字风格（外轮廓凸角拉出尖角）
-        self.bind_toggle(card, "sharp_enabled", "尖角字风格（锐角）",
-                         "把每个字外轮廓的主要拐角与曲线峰值沿外法线向外拉出尖角（内孔保持原样），黑体直角与花体曲线字体均有明显尖角效果")
-        self.bind_slider(card, "sharp_length", "尖角长度", 1.0, 10.0, 0.5, 1, "mm", "尖角伸出长度；默认 5 mm 效果明显，建议 3–8 mm，过长时细尖角可能不易打印")
+        # ---- 尖脊字（广告行业“尖鼓字 / 尖脊字”：正面从轮廓边缘向笔画中线隆起成脊）
+        self.bind_toggle(card, "sharp_enabled", "尖脊字（广告尖脊 / 尖鼓）",
+                         "广告行业常用的尖脊字效果：笔画正面从轮廓边缘向笔画中心线隆起，沿笔画中线形成一条尖脊（屋脊形折面），外轮廓与字宽不变；发光字作用于透光面板，立体字作用于正面，可与弧形排版、倒角、3MF 导出叠加使用")
+        self.bind_slider(card, "sharp_length", "尖脊高度", 1.0, 10.0, 0.5, 1, "mm", "笔画最宽处脊线抬高的最大高度（默认 5 mm）；较细笔画按宽度等比例起脊，脊线连续自然。建议 3–8 mm；过高会使细笔画过陡，过低则脊线不明显")
         # ---- 图纸导入自动生成（DXF）
         row_o = QWidget(card); ol = QHBoxLayout(row_o); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(6)
         self.btn_outline = FluentButton("导入 DXF 图纸自动生成…", "secondary", "import", row_o, height=30)

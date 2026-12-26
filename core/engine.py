@@ -22,6 +22,7 @@ from shapely.ops import unary_union
 from .fonts import get_face, font_by_id, glyph_entries
 from .geom2d import (polygonal, safe_buffer, polygons_list, circle, rounded_rect,
                      annulus, transform_geom, geom_area)
+from .ridge import ridge_mesh
 from .mesh import (Mesh, EMPTY_MESH, extrude_polygon, extrude_geom, merge_meshes,
                    union_solids, check_watertight, check_watertight_any, feature_edges, mesh_signed_volume,
                    subtract_cylinders, transform_mesh)
@@ -513,18 +514,8 @@ def build_letters(params: dict, printer: dict | None = None,
             pl["geom"] = affinity.scale(pl["geom"], xfact=s, yfact=s, origin=(0, 0))
             pl["x"] *= s; pl["y"] *= s; pl["w"] *= s; pl["h"] *= s
 
-    if params.get("sharp_enabled") and placed:
-        from .geom2d import apply_sharp_corners
-        L_sh = max(0.5, min(16.0, float(params.get("sharp_length", 5.0) or 5.0)))
-        for pl in placed:
-            ng = apply_sharp_corners(pl["geom"], L_sh)
-            if ng is not None and not ng.is_empty:
-                pl["geom"] = ng
-                x0, y0, x1, y1 = ng.bounds
-                pl["x"] = (x0 + x1) / 2.0; pl["y"] = (y0 + y1) / 2.0
-                pl["w"] = x1 - x0; pl["h"] = y1 - y0
-        res.issues.append(Issue("info", "sharp_style",
-                                f"已启用尖角字风格：外轮廓凸角向外拉出 {L_sh:.1f} mm 尖角（笔画弧线与内孔保持原样）。"))
+    ridge_on = bool(params.get("sharp_enabled", False))
+    ridge_h = max(0.5, min(16.0, float(params.get("sharp_length", 5.0) or 5.0)))
 
     if not placed:
         res.issues.append(Issue("error", "no_glyphs", "没有可建模的有效字形。", hint="请检查文字内容与字体是否支持。"))
@@ -541,6 +532,10 @@ def build_letters(params: dict, printer: dict | None = None,
     rebate = float(params.get("rebate", 1.2))
     clearance = float(params.get("clearance", 0.20))
     structure = params.get("structure", "friction")
+    if ridge_on:
+        res.issues.append(Issue("info", "sharp_style",
+                                f"已启用尖脊字（广告尖脊 / 尖鼓字）：透光面板正面从轮廓边缘向笔画中心线隆起成尖脊，脊线最高抬高 {ridge_h:.1f} mm"
+                                f"（面板外表面随之上凸，底壳与 LED 腔体不变；外轮廓尺寸不变，尖脊面自下而上逐层收窄，无需支撑即可打印）。"))
 
     if w < MIN_WALL:
         res.issues.append(Issue("warning", "thin_wall", f"侧壁厚度 {w:.2f} mm 低于建议最小值 {MIN_WALL} mm。", hint="建议侧壁厚度 ≥ 1.2 mm（FDM 0.4 喷嘴）。"))
@@ -805,12 +800,18 @@ def build_letters(params: dict, printer: dict | None = None,
 
         # ---- 透光面板
         if not P.is_empty and geom_area(P) > 0.2:
-            pm = extrude_geom(P, z_panel0, z_panel0 + t_face)
+            if ridge_on:
+                pm = ridge_mesh(P, z_panel0, z_panel0 + t_face, ridge_h)
+                if pm is None or pm.is_empty:
+                    pm = extrude_geom(P, z_panel0, z_panel0 + t_face)
+            else:
+                pm = extrude_geom(P, z_panel0, z_panel0 + t_face)
             fid_panel = f"L{li}:face"
             face_part = Part(fid_panel, li, "face", f"透光面板 · {ch}", pm,
                              color_for(fid_panel, params.get("face_color", DEFAULT_LETTER_COLORS["face"])),
                              printable=True, translucent=True, explode_factor=1.0,
-                             meta={"char": ch, "z0": z_panel0, "thickness": t_face, "top_edge": top_edge})
+                             meta={"char": ch, "z0": z_panel0, "thickness": t_face, "top_edge": top_edge,
+                                   "ridge": ridge_h if ridge_on else 0.0})
             res.parts.append(face_part)
             expand_bounds(pm)
 
@@ -1049,6 +1050,7 @@ def build_letters(params: dict, printer: dict | None = None,
         "mounts": len(res.mounts),
         "parts": len([p for p in res.parts if p.printable]),
         "cavity_h": round(cavity_h, 2),
+        "ridge": {"enabled": ridge_on, "height": round(ridge_h, 2)} if ridge_on else None,
     }
     tick(1.0, "完成")
     return res

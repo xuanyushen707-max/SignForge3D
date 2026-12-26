@@ -5,6 +5,7 @@ import numpy as _np
 sys.path.insert(0, r"D:\SignForge3D")
 os.chdir(r"D:\SignForge3D")
 os.environ["SIGNFORGE_NO_UPDATE_CHECK"] = "1"
+os.environ["SIGNFORGE_SKIP_AUTH"] = "1"
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QTimer, QEventLoop, QPointF
 from PySide6.QtGui import QSurfaceFormat
@@ -849,7 +850,7 @@ from core import presets as _presets
 from core.export3mf import estimate_material as _est_mat
 from core.project import APP_VERSION as _AV18
 
-check("版本号升级为 v1.10.0", _AV18 == "1.10.0", _AV18)
+check("版本号升级为 v1.11.0", _AV18 == "1.11.0", _AV18)
 check("液态玻璃环境背景根容器已启用", win._root.__class__.__name__ == "AmbientWidget" and hasattr(_glass, "paint_glass") and hasattr(_glass, "paint_ambient"))
 check("液态玻璃主题令牌完整（深/浅色均含环境光斑令牌）",
       all(hasattr(theme.DARK, k) and hasattr(theme.LIGHT, k) for k in ("orb1", "orb2", "orb3", "orb4", "ambient_top", "ambient_mid", "ambient_bot")))
@@ -1028,7 +1029,7 @@ _zch = sorted(set(round(float(v), 2) for v in res.parts[0].mesh.positions[:, 2])
 check("直线斜切恒为 1 段连续斜面（3 层 z）", _be4.get("segments") == 1 and len(_zch) == 3 and res.ok and all(pt.watertight for pt in res.parts), f"be={_be4} z={_zch}")
 st.set_param("bevel_profile", "soft"); st.set_param("bevel_auto_segments", True); st.set_param("bevel_size", 1.2); st.set_param("bevel_enabled", False)
 res = wait_build(25000)
-# 7) 本地字库（系统已安装字体）+ 尖角字风格
+# 7) 本地字库（系统已安装字体）+ 尖脊字（广告尖脊 / 尖鼓）
 from core import fonts as _fonts
 for _ in range(120):
     if any(f.get("local") for f in win.page_modeling.panel._fonts):
@@ -1063,45 +1064,55 @@ check("应用本地字库字体建模（立体字水密生成并同步到面板�
       res is not None and res.ok and len(res.parts) == 4 and all(pt.watertight for pt in res.parts)
       and win.page_solid.panel.font_combo.currentIndex() == next((i for i, f in enumerate(win.page_solid.panel._fonts) if f["id"] == _lc["id"]), -1),
       f"{_lc['name']} ok={res.ok if res else None} parts={len(res.parts) if res else None}")
-# 尖角字：发光字 + 立体字
+# 尖脊字（广告尖脊 / 尖鼓）：发光字 + 立体字
 st.new_document("letters"); res = wait_build(20000)
 _lp_sh = win.page_modeling.panel
-check("发光字面板新增尖角字控件（开关 / 长度）", all(k in _lp_sh._controls for k in ("sharp_enabled", "sharp_length")))
+check("发光字面板新增尖脊字控件（开关 / 尖脊高度）",
+      all(k in _lp_sh._controls for k in ("sharp_enabled", "sharp_length"))
+      and any("尖脊字" in lb.text() for lb in _lp_sh.findChildren(_QLabel)))
 _sz0 = res.size
-st.set_param("sharp_enabled", True, "启用尖角字"); st.set_param("sharp_length", 3.0, "尖角长度"); res = wait_build(25000)
-check("发光字尖角字风格：水密生成且轮廓外扩（尺寸变大）",
-      res is not None and res.ok and res.size[0] > _sz0[0] + 1.0 and all(pt.watertight for pt in res.parts if pt.printable)
-      and any(i.code == "sharp_style" for i in res.issues) and abs(_lp_sh._controls["sharp_length"].value() - 3.0) < 1e-6,
+st.set_param("sharp_enabled", True, "启用尖脊字"); st.set_param("sharp_length", 4.0, "尖脊高度"); res = wait_build(25000)
+check("发光字尖脊字：外轮廓不变、透光面板正面隆起 +4mm、水密",
+      res is not None and res.ok and all(pt.watertight for pt in res.parts if pt.printable)
+      and abs(res.size[0] - _sz0[0]) < 0.05 and abs(res.size[1] - _sz0[1]) < 0.05
+      and abs((res.size[2] - _sz0[2]) - 4.0) < 0.15
+      and any(i.code == "sharp_style" for i in res.issues) and (res.stats.get("ridge") or {}).get("height") == 4.0
+      and abs(_lp_sh._controls["sharp_length"].value() - 4.0) < 1e-6,
       f"{_sz0} -> {res.size if res else None}")
 st.new_document("solid"); res = wait_build(20000)
 _sp_sh = win.page_solid.panel
-check("立体字面板新增尖角字控件（开关 / 长度）", all(k in _sp_sh._controls for k in ("sharp_enabled", "sharp_length")))
-st.set_param("sharp_enabled", True); st.set_param("sharp_length", 3.0); st.set_param("text", "尖角字"); st.set_param("font_id", "msyhbd.ttc#0")
+check("立体字面板新增尖脊字控件（开关 / 尖脊高度）",
+      all(k in _sp_sh._controls for k in ("sharp_enabled", "sharp_length"))
+      and any("尖脊字" in lb.text() for lb in _sp_sh.findChildren(_QLabel)))
+st.set_param("sharp_enabled", True); st.set_param("sharp_length", 3.0); st.set_param("text", "尖脊字"); st.set_param("font_id", "msyhbd.ttc#0")
 res = wait_build(30000)
-check("立体字尖角字风格：水密生成 + 解析法线/倒角兼容",
-      res is not None and res.ok and all(pt.watertight for pt in res.parts) and any(i.code == "sharp_style" for i in res.issues), str(res.size if res else None))
+check("立体字尖脊字：正面隆起 +3mm（厚 14→17mm）、水密、与倒角兼容",
+      res is not None and res.ok and all(pt.watertight for pt in res.parts) and any(i.code == "sharp_style" for i in res.issues)
+      and abs(res.size[2] - 17.0) < 0.2 and (res.stats.get("ridge") or {}).get("height") == 3.0, str(res.size if res else None))
 _probs = _fonts.validate_font_catalog([f for f in _lp_fonts if f.get("local")][:6] + _fonts.art_fonts()[:3])
 check("字体校验（本地字库抽样 + 内置艺术字体）：全部可加载且能提取字形", _probs == [], str(_probs[:4]))
-# 8) 尖角字开关真实点击（修复“摁了开关没变化”）+ 自动更新 UI
+# 8) 尖脊字开关真实点击（保持开启 + 模型正面明显隆起）+ 自动更新 UI
 st.new_document("letters"); res = wait_build(20000); _s0 = res.size
 _lp = win.page_modeling.panel; _tg = _lp._controls.get("sharp_enabled")
 if _tg is not None and _tg.isChecked():
     _tg.click(); pump(100); res = wait_build(20000)
 _tg.click(); pump(150)
-check("点击尖角字开关后保持开启（不再弹回关闭）", _tg.isChecked() and st.params.get("sharp_enabled") is True,
+check("点击尖脊字开关后保持开启（不再弹回关闭）", _tg.isChecked() and st.params.get("sharp_enabled") is True,
       f"checked={_tg.isChecked()} param={st.params.get('sharp_enabled')}")
 res = wait_build(25000)
-check("发光字开启尖角字后模型明显变化（尺寸外扩 ≥ 3mm + 水密）",
-      res.ok and res.size[0] > _s0[0] + 3.0 and all(pt.watertight for pt in res.parts if pt.printable), f"{_s0} -> {res.size if res else None}")
+check("发光字开启尖脊字后正面明显隆起（厚度 +5mm、外轮廓不变、水密）",
+      res.ok and res.size[2] > _s0[2] + 4.5 and abs(res.size[0] - _s0[0]) < 0.05 and all(pt.watertight for pt in res.parts if pt.printable)
+      and any(i.code == "sharp_style" for i in res.issues), f"{_s0} -> {res.size if res else None}")
 st.new_document("solid"); res = wait_build(25000); _s1 = res.size
 _sp = win.page_solid.panel; _ts = _sp._controls.get("sharp_enabled")
 if _ts is not None and _ts.isChecked():
     _ts.click(); pump(100); res = wait_build(25000)
 _ts.click(); pump(150)
-check("点击立体字尖角字开关后保持开启", _ts.isChecked() and st.params.get("sharp_enabled") is True)
+check("点击立体字尖脊字开关后保持开启", _ts.isChecked() and st.params.get("sharp_enabled") is True)
 res = wait_build(35000)
-check("立体字默认花体 Dream 开启尖角字后也有明显变化（修复之前无变化）",
-      res.ok and res.size[0] > _s1[0] + 3.0 and all(pt.watertight for pt in res.parts), f"{_s1} -> {res.size if res else None}")
+check("立体字默认花体 Dream 开启尖脊字后正面明显隆起（厚度 +5mm、外轮廓不变、水密）",
+      res.ok and res.size[2] > _s1[2] + 4.5 and abs(res.size[0] - _s1[0]) < 0.05
+      and all(pt.watertight for pt in res.parts) and any(i.code == "sharp_style" for i in res.issues), f"{_s1} -> {res.size if res else None}")
 
 from core import updater as _upd
 _ps = win.page_settings
@@ -1127,6 +1138,82 @@ check("更新清单默认地址为羽电科技官网（GitHub API 回退）",
       _upd.MANIFEST_URL == "https://yudian.runs-on.dev/signforge/latest.json" and "api.github.com" in _upd.GITHUB_LATEST_API
       and any(k == "github_api" for k, _ in _upd.manifest_candidates()))
 st.new_document("letters"); res = wait_build(20000)
+
+# 9) 令牌验证（5 天有效期 / 启动闸门 / 设置页状态）
+import base64 as _b64, tempfile as _tf
+from core import auth as _auth
+from app import auth_ui as _auth_ui
+from app.auth_ui import TokenGateDialog as _TGD
+_orig_skip = os.environ.get("SIGNFORGE_SKIP_AUTH")
+_orig_ldir = os.environ.get("SIGNFORGE_LICENSE_DIR")
+_ldir_tmp = _tf.mkdtemp(prefix="sf_auth_e2e_")
+try:
+    os.environ.pop("SIGNFORGE_SKIP_AUTH", None)
+    os.environ["SIGNFORGE_LICENSE_DIR"] = _ldir_tmp
+    _st0 = _auth.token_status()
+    check("令牌验证核心：首次运行无本地令牌（需要连接服务器验证）",
+          (not _st0["valid"]) and _st0["reason"] == "missing" and _auth.TOKEN_VALID_DAYS == 5 and _auth.TOKEN_TTL_SECONDS == 5 * 86400)
+    _dlg_g = _TGD(win)
+    _gt = [lb.text() for lb in _dlg_g.findChildren(_QLabel)]
+    check("令牌验证对话框：标题 / 5 天有效期说明 / 未验证状态 / 连接服务器按钮",
+          "令牌验证" in _dlg_g.windowTitle() and _dlg_g.btn_verify.text() == "连接服务器验证令牌"
+          and any("5 天" in x for x in _gt) and any("尚未完成令牌验证" in x for x in _gt)
+          and any("羽电科技" in x for x in _gt))
+    _dlg_g._on_failed("连接羽电科技服务器验证失败：网络不可用")
+    check("令牌验证对话框：验证失败显示红色错误并允许重试",
+          "网络不可用" in _dlg_g.lbl_error.text() and _dlg_g.btn_verify.isEnabled() and _dlg_g.btn_exit.isEnabled())
+    _dlg_g.close()
+    # 构造本地有效令牌（模拟服务器已签发，5 天有效期）
+    _did = _auth.get_device_id()
+    _now = int(time.time()); _exp = _now + 5 * 86400
+    _pl = _b64.urlsafe_b64encode(json.dumps({"typ": "signforge3d", "did": _did, "iat": _now, "exp": _exp, "jti": "e2e"}).encode()).decode().rstrip("=")
+    _auth.save_license({"token": f"{_pl}.e2esig", "device_id": _did, "issued_at": _now, "expires_at": _exp,
+                        "valid_days": 5, "server": "e2e", "app_version": _AV18, "verified_at": _now})
+    _st1 = _auth.token_status()
+    check("令牌有效期内离线直接通过（剩余约 5 天）",
+          _st1["valid"] and _st1["remaining_seconds"] > 5 * 86400 - 60)
+    win.page_settings._update_auth_label()
+    check("设置页显示令牌验证状态（已通过 + 到期时间 + 重新验证按钮）",
+          "已通过" in win.page_settings.lbl_auth.text() and _auth.format_time(_exp) in win.page_settings.lbl_auth.text()
+          and hasattr(win.page_settings, "btn_reverify"))
+    _st2 = _auth.token_status(now=_exp + 1)
+    check("令牌 5 天到期后失效（需重新连接服务器验证）",
+          (not _st2["valid"]) and _st2["expired"] and _st2["reason"] == "expired")
+    # 模拟 5 天有效期已届满（签发于 6 天前、1 天前到期）的本机令牌
+    _iat_old, _exp_old = _now - 6 * 86400, _now - 86400
+    _pl_old = _b64.urlsafe_b64encode(json.dumps({"typ": "signforge3d", "did": _did, "iat": _iat_old, "exp": _exp_old, "jti": "e2e-old"}).encode()).decode().rstrip("=")
+    _auth.save_license({"token": f"{_pl_old}.e2esig", "device_id": _did, "issued_at": _iat_old, "expires_at": _exp_old,
+                        "valid_days": 5, "server": "e2e", "app_version": _AV18, "verified_at": _iat_old})
+    _st_old = _auth.token_status()
+    check("到期令牌本地判定为已过期", (not _st_old["valid"]) and _st_old["expired"] and _st_old["reason"] == "expired")
+    win.page_settings._update_auth_label()
+    check("设置页在令牌过期后提示重新验证", "已过期" in win.page_settings.lbl_auth.text())
+    _dlg_e = _TGD(win, reason="expired")
+    check("令牌过期时对话框提示已过期并需重新验证",
+          any("已过期" in lb.text() for lb in _dlg_e.findChildren(_QLabel)))
+    _dlg_e.close()
+    # 恢复有效令牌用于验证成功回调测试
+    _auth.save_license({"token": f"{_pl}.e2esig", "device_id": _did, "issued_at": _now, "expires_at": _exp,
+                        "valid_days": 5, "server": "e2e", "app_version": _AV18, "verified_at": _now})
+    _st1 = _auth.token_status()
+    # 验证通过回调（模拟服务器签发成功）
+    _dlg_ok = _TGD(win, reason="missing")
+    _dlg_ok._on_done(_st1)
+    check("令牌验证对话框：服务器验证成功后记录结果并关闭", _dlg_ok.result_status is not None and _dlg_ok.result_status.get("valid") is True)
+finally:
+    if _orig_skip is None:
+        os.environ.pop("SIGNFORGE_SKIP_AUTH", None)
+    else:
+        os.environ["SIGNFORGE_SKIP_AUTH"] = _orig_skip
+    if _orig_ldir is None:
+        os.environ.pop("SIGNFORGE_LICENSE_DIR", None)
+    else:
+        os.environ["SIGNFORGE_LICENSE_DIR"] = _orig_ldir
+    shutil.rmtree(_ldir_tmp, ignore_errors=True)
+    try:
+        win.page_settings._update_auth_label()
+    except Exception:
+        pass
 
 print(f"\n==== RESULT: {ok_count} passed, {len(fail)} failed ====")
 if fail:

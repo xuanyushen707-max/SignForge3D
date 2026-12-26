@@ -12,6 +12,7 @@ from shapely.ops import unary_union, nearest_points
 from .engine import Issue, Part, ModelResult, params_hash, layout_letters
 from .fonts import get_face, font_by_id, glyph_entries
 from .geom2d import polygonal, safe_buffer, polygons_list, geom_area
+from .ridge import ridge_mesh
 import numpy as np
 import shapely
 
@@ -802,8 +803,20 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
             eff_b = max(0.1, lim)
     bv_segs = bevel_effective_segments(eff_b, bv_segs_manual, bv_profile, bv_auto)
     bv_layer = bevel_recommended_layer(eff_b)
+    ridge_on = bool(params.get("sharp_enabled", False))
+    ridge_h = max(0.5, min(16.0, float(params.get("sharp_length", 5.0) or 5.0)))
 
     def letter_mesh(geo):
+        if ridge_on:
+            z_top = letter_z0 + thickness
+            if bv_on and bv_where in ("back", "both"):
+                body = _extrude_beveled(geo, letter_z0, z_top, eff_b, bv_segs, bv_profile, "back")
+                roof = ridge_mesh(geo, z_top, z_top, ridge_h)
+                if roof is not None and not roof.is_empty:
+                    u = union_solids([body, roof])
+                    if u is not None and not u.is_empty and check_watertight_any(u).get("watertight"):
+                        return u
+            return ridge_mesh(geo, letter_z0, z_top, ridge_h)
         if not bv_on:
             return extrude_geom(geo, letter_z0, letter_z0 + thickness)
         return _extrude_beveled(geo, letter_z0, letter_z0 + thickness, eff_b, bv_segs, bv_profile, bv_where)
@@ -876,19 +889,6 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
     if abs(s - 1.0) > 1e-6:
         for g in placed:
             g["geom"] = affinity.scale(g["geom"], xfact=s, yfact=s, origin=(0, 0))
-
-    # 尖角字风格：外轮廓凸角向外拉出尖角（内孔与圆滑弧线保持原样）
-    if params.get("sharp_enabled") and placed:
-        from .geom2d import apply_sharp_corners
-        L_sh = max(0.5, min(16.0, float(params.get("sharp_length", 5.0) or 5.0)))
-        for g in placed:
-            ng = apply_sharp_corners(g["geom"], L_sh)
-            if ng is not None and not ng.is_empty:
-                g["geom"] = ng
-                bb = ng.bounds
-                g["w"] = bb[2] - bb[0]; g["h"] = bb[3] - bb[1]
-        res.issues.append(Issue("info", "sharp_style",
-                                f"已启用尖角字风格：外轮廓凸角向外拉出 {L_sh:.1f} mm 尖角（笔画弧线与内孔保持原样）。"))
 
     def clean_geoms(geoms):
         out = []
@@ -1013,9 +1013,17 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
                                     f"仍有 {remain_unconnected} 处断开部件间距超过最大连接跨度 {cn_gap:.0f} mm，未添加连接筋。",
                                     hint="增大“最大连接跨度”或减小字间距/换更连贯的字体。"))
 
+    if ridge_on:
+        res.issues.append(Issue("info", "sharp_style",
+                                f"已启用尖脊字（广告尖脊 / 尖鼓字）：笔画正面从轮廓边缘向笔画中心线隆起成尖脊，脊线最高抬高 {ridge_h:.1f} mm"
+                                f"（总厚度 {thickness + ridge_h:.1f} mm）；外轮廓尺寸不变，尖脊面自下而上逐层收窄，无需支撑即可打印。"))
+        if bv_on and bv_where == "front":
+            res.issues.append(Issue("info", "ridge_bevel_note",
+                                    "尖脊字模式下正面已由尖脊面替代，原「正面倒角」不再生效；如需边缘倒角，可把倒角位置改为「背面」或「双面」（将作用于背面）。"))
     if bv_on:
         prof_name = {"round": "圆弧过渡（真实 1/4 圆弧曲面）", "soft": "S 形柔弧（曲率连续超柔过渡）"}.get(bv_profile, "直线斜切（单段 45° 连续斜面）")
-        where_name = {"front": "正面", "back": "背面", "both": "双面"}.get(bv_where, "正面")
+        where_eff = "back" if (ridge_on and bv_where in ("back", "both")) else bv_where
+        where_name = {"front": "正面", "back": ("背面（正面已由尖脊替代）" if ridge_on else "背面"), "both": ("背面（正面已由尖脊替代）" if ridge_on else "双面")}.get(where_eff, "正面")
         _seg_txt = "1 段连续斜面" if bv_profile == "chamfer" else (f"{bv_segs} 段{'（自动平滑分段）' if bv_auto else '（手动分段）'}")
         _msg = f"已启用字体倒角：{prof_name}、尺寸 {eff_b:.1f} mm、{_seg_txt}、位置 {where_name}。"
         if bv_profile != "chamfer":
@@ -1077,6 +1085,7 @@ def build_solid(params: dict, printer: dict | None = None, progress=None, cancel
                  "leds": 0, "mounts": 0, "mode": "整体合并" if combine else "逐字分件",
                  "backing": bk_on, "connectors": total_bridges,
                  "bevel": {"enabled": bv_on, "size": round(eff_b, 2), "profile": bv_profile, "where": bv_where,
-                           "segments": bv_segs, "auto_segments": bv_auto, "recommended_layer_mm": bv_layer} if bv_on else None}
+                           "segments": bv_segs, "auto_segments": bv_auto, "recommended_layer_mm": bv_layer} if bv_on else None,
+                 "ridge": {"enabled": ridge_on, "height": round(ridge_h, 2)} if ridge_on else None}
     tick(1.0, "完成")
     return res

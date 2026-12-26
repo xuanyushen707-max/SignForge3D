@@ -16,6 +16,9 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QSurfaceFormat, QGuiApplication
 from PySide6.QtWidgets import QApplication
 
+from app import auth_ui
+from core import auth
+
 
 def _setup_smoke(win, args):
     """--smoke 自检：轮询等待首次生成完成后写结果并退出（不显示开机动画）。"""
@@ -125,6 +128,23 @@ def main() -> int:
             splash = None
 
         def _boot():
+            need_gate = (not auth.is_skipped()) and (not auth.token_status().get("valid"))
+            if need_gate:
+                # 首次启动 / 令牌已过期：先完成服务器令牌验证，通过后才进入主界面
+                if splash is not None:
+                    try:
+                        splash.hide()
+                    except Exception:
+                        pass
+                ok, _st = auth_ui.run_gate(None)
+                if not ok:
+                    if splash is not None:
+                        try:
+                            splash.close()
+                        except Exception:
+                            pass
+                    app.quit()
+                    return
             try:
                 win = MainWindow()
                 holder["win"] = win
@@ -143,6 +163,8 @@ def main() -> int:
 
         QTimer.singleShot(1850, _boot)
     else:
+        if not auth_ui.run_gate(None)[0]:
+            return 0
         win = MainWindow()
         holder["win"] = win
         win.show()

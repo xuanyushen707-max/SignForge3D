@@ -290,6 +290,13 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(120, self._apply_dwm)
         # 启动后自动联网检查更新（有新版弹窗一键更新，无新版静默跳过）
         QTimer.singleShot(2400, self._auto_check_update)
+        # 令牌到期检查：每次启动 + 运行期间每分钟检查，过期后重新连接服务器验证
+        self._auth_prompt_open = False
+        self._auth_timer = QTimer(self)
+        self._auth_timer.setInterval(60_000)
+        self._auth_timer.timeout.connect(self._check_token_validity)
+        self._auth_timer.start()
+        QTimer.singleShot(8000, self._check_token_validity)
         self._apply_root_theme()
         self._update_title()
 
@@ -301,6 +308,34 @@ class MainWindow(QMainWindow):
         try:
             from . import update_ui
             update_ui.check_async(self, self.state, manual=False)
+        except Exception:
+            pass
+
+    def _check_token_validity(self):
+        """令牌有效期内离线使用；过期 / 无效时弹出令牌验证闸门，验证失败退出软件。"""
+        try:
+            from core import auth
+            if auth.is_skipped():
+                return
+            st = auth.token_status()
+            if st.get("valid"):
+                return
+            if getattr(self, "_auth_prompt_open", False):
+                return
+            self._auth_prompt_open = True
+            try:
+                from . import auth_ui
+                ok, _st = auth_ui.run_gate(self, reason=st.get("reason", ""))
+            finally:
+                self._auth_prompt_open = False
+            if ok:
+                try:
+                    self.page_settings._update_auth_label()
+                except Exception:
+                    pass
+            else:
+                from PySide6.QtWidgets import QApplication
+                QApplication.quit()
         except Exception:
             pass
 
