@@ -1409,8 +1409,10 @@ def test_updater_versions_manifest_download_and_apply(tmp_path, monkeypatch):
     # GitHub Release 回退解析
     gh = updater._manifest_from_github_release({"tag_name": "v1.10.0", "body": "notes", "draft": False,
         "html_url": "https://github.com/x/y/releases/tag/v1.10.0",
-        "assets": [{"name": "SignForge3D-v1.10.0-win64.zip", "browser_download_url": "https://dl/a.zip", "size": 10, "digest": "sha256:ABCD"}]})
+        "assets": [{"name": "SignForge3D-v1.10.0-win64.zip", "browser_download_url": "https://dl/a.zip", "size": 10, "digest": "sha256:ABCD"},
+                   {"name": "SignForge3D-Setup-v1.10.0.exe", "browser_download_url": "https://dl/setup.exe", "size": 20, "digest": "sha256:EF01"}]})
     assert gh and gh["version"] == "1.10.0" and gh["download_url"] == "https://dl/a.zip" and gh["sha256"] == "abcd" and gh["source"] == "github"
+    assert gh["installer_url"] == "https://dl/setup.exe" and gh["installer_size_bytes"] == 20 and gh["installer_sha256"] == "ef01"
     # 构造假更新包
     zip_path = tmp_path / "SignForge3D-v1.10.0-win64.zip"
     with _zip.ZipFile(zip_path, "w") as z:
@@ -1426,7 +1428,9 @@ def test_updater_versions_manifest_download_and_apply(tmp_path, monkeypatch):
             if self.path.startswith("/latest.json"):
                 body = json.dumps({"version": "v1.10.0", "notes": "test-notes",
                                    "download_url": f"http://127.0.0.1:{port}/SignForge3D-v1.10.0-win64.zip",
-                                   "size_bytes": len(data), "sha256": sha, "release_page": "https://example.test/rel"}).encode()
+                                   "size_bytes": len(data), "sha256": sha, "release_page": "https://example.test/rel",
+                                   "installer_url": f"http://127.0.0.1:{port}/SignForge3D-Setup-v1.10.0.exe",
+                                   "installer_size_bytes": 12345, "installer_sha256": "ABCDEF"}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
             elif self.path.startswith("/SignForge3D-v1.10.0-win64.zip"):
@@ -1441,6 +1445,7 @@ def test_updater_versions_manifest_download_and_apply(tmp_path, monkeypatch):
         murl = f"http://127.0.0.1:{port}/latest.json"
         info = updater.check_for_update("1.9.0", manifest_url=murl)
         assert info and info["version"] == "1.10.0" and info["sha256"] == sha and info["source"] == "manifest" and info["current_version"] == "1.9.0"
+        assert info["installer_url"].endswith("/SignForge3D-Setup-v1.10.0.exe") and info["installer_size_bytes"] == 12345 and info["installer_sha256"] == "abcdef"
         assert updater.check_for_update("1.10.0", manifest_url=murl) is None       # 已是最新 → 跳过
         dst = tmp_path / "dl" / "update.zip"
         seen = []

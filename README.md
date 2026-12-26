@@ -9,21 +9,33 @@
 
 ## 下载安装（Windows 10/11 64 位）
 
-- **直接下载安装包（最新版）**：[GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 下载 `SignForge3D-v1.11.0-win64.zip`，解压后双击 `SignForge3D.exe` 即可使用（绿色版，无需安装）。
+- **直接下载安装包（最新版）**：[GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 推荐下载 **`SignForge3D-Setup-v1.11.1.exe`**（标准安装包，双击按向导安装，自动创建开始菜单 / 桌面快捷方式并带卸载程序）；也可下载 `SignForge3D-v1.11.1-win64.zip`（绿色免安装版，解压即用）。
+  > 首次运行如出现 Windows Defender SmartScreen「Windows 已保护你的电脑」蓝色提示（未签名新软件的常规拦截），请点击 **「更多信息 → 仍要运行」**。
 - **使用手册**：[使用说明.md](使用说明.md)（安装启动、各模块建模步骤、打印机选择、导出、Bambu Studio 一键打印、FAQ）。
 - **许可**：个人、工作室、商铺可免费使用（含店铺经营生产），**禁止二次售卖**（禁止转售安装包 / 源码、付费分发、上架收费平台等），详见 [LICENSE](LICENSE)。
 - **开源仓库**：<https://github.com/xuanyushen707-max/SignForge3D>
 
 ---
 
-## 0. v1.11 新增功能（本轮迭代）
+## 0. v1.11.1 安装包版（本轮迭代：标准 Windows 安装程序 + SmartScreen 说明）
 
 | 功能 | 说明 |
 | --- | --- |
-| **修正并重做：尖脊字（广告行业“尖脊 / 尖鼓字”）** | 应反馈修正：不是把外轮廓边缘拉尖，而是广告行业常用的**尖脊字**——笔画正面从轮廓边缘向笔画中心线隆起，沿笔画中线形成一条尖脊（屋脊形折面）。新增 `core/ridge.py`：按与字形轮廓等距内缩的同心环逐层抬高（高度与到轮廓边缘的距离成正比，斜接偏移实测最高处峰高精确等于滑杆设定值），最终在笔画中心线汇合成尖脊；其余较细笔画按宽度等比例起脊，脊线连续自然。**发光字**作用于透光面板正面（面板向外隆起），**立体字**作用于正面（总厚度 = 立体厚度 + 尖脊高度）；外轮廓尺寸与字宽保持不变，尖脊面自下而上逐层收窄无需支撑即可打印；采用 shapely 约束 Delaunay 三角剖分保证全部边界点逐点吻合（水密、无开放边 / 非流形边）。UI 文案更新为「尖脊字（广告尖脊 / 尖鼓）」与「尖脊高度 1–10 mm」（默认 5 mm）；立体字尖脊与倒角组合时倒角自动作用于背面并给出说明。 |
-| **新增：服务器令牌验证（5 天有效期）** | 新增 `core/auth.py`、`app/auth_ui.py` 与羽电科技服务器接口（`functions/app.mjs`：`POST /api/signforge/token`、`POST /api/signforge/verify`、`GET /api/signforge/ping`，管理员可查看 / 禁用设备）：首次启动或令牌到期时弹出 Fluent 风格「令牌验证」窗口，点击「连接服务器验证令牌」自动读取官网 `config.js` 当前 API 地址（失败回退直连服务器）提交本机设备标识，服务器签发 HMAC-SHA256 签名令牌（**有效期 5 天**）并保存到 `%LOCALAPPDATA%\SignForge3D\license_token.json`；有效期内可离线直接进入软件；**5 天到期后**（启动时或运行中每分钟检查）需重新连接服务器验证，验证失败可重试或退出，未通过不能进入主界面。设置页「软件更新」新增令牌状态与「重新验证令牌」按钮；测试 / 自检可用 `SIGNFORGE_SKIP_AUTH=1` 或 `--smoke` 跳过。 |
-| **延续 v1.10 能力** | 启动自动联网检查更新与一键更新（官网清单 `https://yudian.runs-on.dev/signforge/latest.json`，回退 GitHub Releases；SHA-256 校验、安全解压、自动覆盖重启）、尖角字开关弹回修复、S 形柔弧 / 圆弧 / 直线斜切倒角、本地字库、弧形排版、我的参数预设、导出 ZIP 包与耗材估算等全部保留。 |
-| **验证与发布** | 核心测试 `pytest tests/test_core.py -q` **80 passed**（新增尖脊字几何 / 发光字与立体字尖脊成型 / 尖脊+倒角兼容、令牌验证 5 天有效期 / 到期失效 / 防篡改 / 服务器异常 / 设备禁用）；界面端到端 `python tests/ui_e2e.py` **253 passed, 0 failed**（新增尖脊字面板控件与点击开关后正面隆起且外轮廓不变、令牌验证对话框 / 本地有效令牌 / 过期失效 / 设置页状态 / 重新验证按钮）；打包版 `--smoke` 通过；线上服务器令牌签发与官网更新清单实测通过；GitHub Release v1.11.0。 |
+| **改为标准 Windows 安装包（Inno Setup）** | 新增 `installer/SignForge3D.iss` 与 `installer/ChineseSimplified.isl`：生成中文安装向导 `SignForge3D-Setup-v1.11.1.exe`（约 79.5 MB）——选择目录、可选桌面快捷方式、自动创建开始菜单「SignForge 3D」、写入卸载程序、附带使用说明 / LICENSE；默认当前用户安装（`%LOCALAPPDATA%\Programs\SignForge3D`），无需管理员权限且软件内自动更新可正常覆盖。 |
+| **exe / 安装包版本信息** | 新增 `installer/version_info.txt` 并接入 `build_exe.bat`：`SignForge3D.exe` 与安装包均带产品名 SignForge 3D、公司 羽电工作室、文件描述、版本 1.11.1.0 等完整版本资源。 |
+| **更新清单支持安装包地址** | `core/updater.py` 清单 / GitHub 回退解析新增 `installer_url` / `installer_size_bytes` / `installer_sha256` 字段；软件内一键更新继续使用绿色 ZIP（兼容 v1.10 / v1.11 客户端），官网主下载按钮改为安装包，同时保留「绿色免安装版（ZIP）」入口与 SmartScreen「更多信息 → 仍要运行」说明。 |
+| **延续 v1.11.0 功能** | 尖脊字（广告尖脊 / 尖鼓：发光字面板与立体字正面起脊）、服务器令牌验证（5 天有效期，到期重新联网验证）、一键自动更新、S 形柔弧 / 圆弧 / 直线斜切倒角、本地字库、弧形排版、参数预设等全部保留。 |
+| **验证与发布** | 核心测试 80 passed；UI 端到端 253 passed, 0 failed；安装包实测静默安装 → 运行已安装 exe `--smoke` 返回 `SMOKE_OK (252.1, 120.0, 32.8)` → 静默卸载清理成功；安装包 SHA-256 `ff0f18adc43178a4405a6eb22c83b9dfeb2d2cfa9820c38551441161e26c9090`；GitHub Release v1.11.1。 |
+
+## 0. v1.11 新增功能（v1.11.0：尖脊字重做 + 服务器令牌验证 5 天有效期）
+
+| 功能 | 说明 |
+| --- | --- |
+| **修正并重做：尖脊字（广告行业“尖脊 / 尖鼓字”）** | 应反馈修正：不是把外轮廓边缘拉尖，而是广告行业常用的**尖脊字**——笔画正面从轮廓边缘向笔画中心线隆起，沿笔画中线形成一条尖脊（屋脊形折面）。`core/ridge.py`：同心环斜接内缩逐层抬高 + shapely 约束 Delaunay 三角剖分 + 解析法线，最高处峰高精确等于滑杆设定值（1–10 mm，默认 5 mm），外轮廓不变、水密、无需支撑；发光字作用于透光面板，立体字作用于正面（总厚度 = 立体厚度 + 尖脊高度）。 |
+| **验证与发布** | 核心测试 80 passed；UI 端到端 253 passed, 0 failed；打包版 `--smoke` 通过；线上服务器签发 / 5 天到期 / 官网更新清单实测通过；截图 `docs/screenshots/63–64_*.png`；Release v1.11.0。 |
+
+
+
 
 ## 0. v1.9 新增功能（v1.9）
 

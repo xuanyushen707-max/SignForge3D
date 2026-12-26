@@ -78,6 +78,9 @@ def _manifest_from_dict(data: dict, source: str = "manifest") -> dict | None:
         "repo": str(data.get("repo") or REPO_URL),
         "size_bytes": int(data.get("size_bytes") or 0),
         "sha256": str(data.get("sha256") or "").strip().lower(),
+        "installer_url": str(data.get("installer_url") or "").strip(),
+        "installer_size_bytes": int(data.get("installer_size_bytes") or 0),
+        "installer_sha256": str(data.get("installer_sha256") or "").strip().lower(),
         "released": str(data.get("released") or data.get("published_at") or ""),
         "source": source,
     }
@@ -100,6 +103,17 @@ def _manifest_from_github_release(rel: dict) -> dict | None:
     dig = str(best.get("digest") or "")
     if dig.lower().startswith("sha256:"):
         sha = dig.split(":", 1)[1].strip().lower()
+    inst = None
+    for a in rel.get("assets") or []:
+        nm = str(a.get("name") or "").lower()
+        if nm.endswith(".exe") and ("setup" in nm or "installer" in nm):
+            inst = a
+            break
+    inst_sha = ""
+    if inst is not None:
+        idig = str(inst.get("digest") or "")
+        if idig.lower().startswith("sha256:"):
+            inst_sha = idig.split(":", 1)[1].strip().lower()
     return {
         "version": tag.lstrip("vV"),
         "notes": str(rel.get("body") or "").strip(),
@@ -109,6 +123,9 @@ def _manifest_from_github_release(rel: dict) -> dict | None:
         "repo": REPO_URL,
         "size_bytes": int(best.get("size") or 0),
         "sha256": sha,
+        "installer_url": str(inst.get("browser_download_url") or "") if inst is not None else "",
+        "installer_size_bytes": int(inst.get("size") or 0) if inst is not None else 0,
+        "installer_sha256": inst_sha,
         "released": str(rel.get("published_at") or ""),
         "source": "github",
     }

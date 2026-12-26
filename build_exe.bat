@@ -6,6 +6,7 @@ python -m PyInstaller --noconfirm --clean --windowed --name SignForge3D ^
   --collect-all manifold3d --collect-all pathops --collect-all mapbox_earcut ^
   --collect-all shapely --collect-all fontTools --collect-all PIL --collect-all ezdxf ^
   --add-data "assets;assets" --icon "assets\signforge.ico" ^
+  --version-file "installer\version_info.txt" ^
   main.py
 if errorlevel 1 (
     echo 打包失败
