@@ -259,6 +259,36 @@ class AppState(QObject):
         else:
             self.documentChanged.emit()
 
+    def set_params_batch(self, updates: dict, label: str = "", rebuild: bool = True, debounce: int | None = None):
+        """一次修改多个参数（支持点号路径，如 led.enabled），合并为一条撤销记录并只触发一次重建。"""
+        changed = []
+        for path, value in (updates or {}).items():
+            try:
+                obj, key = self._get_path(path)
+                cur = obj[key]
+            except Exception:
+                continue
+            if cur == value and type(cur) is type(value):
+                continue
+            changed.append((path, value))
+        if not changed:
+            return
+        snap = deep_copy_params(self.params)
+        for path, value in changed:
+            try:
+                obj, key = self._get_path(path)
+                obj[key] = value
+            except Exception:
+                pass
+        self._push_undo(label or f"修改 {changed[0][0]}", changed[0][0], _snapshot=snap)
+        self.dirty = True
+        for path, _value in changed:
+            self.paramsChanged.emit(path)
+        if rebuild:
+            self.schedule_build(debounce)
+        else:
+            self.documentChanged.emit()
+
     def _push_undo(self, label: str, path: str = "", _snapshot=None):
         now = time.time()
         # 合并同一控件的连续拖动

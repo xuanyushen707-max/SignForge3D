@@ -850,7 +850,7 @@ from core import presets as _presets
 from core.export3mf import estimate_material as _est_mat
 from core.project import APP_VERSION as _AV18
 
-check("版本号升级为 v1.11.3", _AV18 == "1.11.3", _AV18)
+check("版本号升级为 v1.11.4", _AV18 == "1.11.4", _AV18)
 check("液态玻璃环境背景根容器已启用", win._root.__class__.__name__ == "AmbientWidget" and hasattr(_glass, "paint_glass") and hasattr(_glass, "paint_ambient"))
 check("液态玻璃主题令牌完整（深/浅色均含环境光斑令牌）",
       all(hasattr(theme.DARK, k) and hasattr(theme.LIGHT, k) for k in ("orb1", "orb2", "orb3", "orb4", "ambient_top", "ambient_mid", "ambient_bot")))
@@ -1138,6 +1138,63 @@ check("更新清单默认地址为羽电科技官网（GitHub API 回退）",
       _upd.MANIFEST_URL == "https://yudian.runs-on.dev/signforge/latest.json" and "api.github.com" in _upd.GITHUB_LATEST_API
       and any(k == "github_api" for k, _ in _upd.manifest_candidates()))
 st.new_document("letters"); res = wait_build(20000)
+
+# 8.5) 子控件自动开启总开关（真实控件点击：弧形排版 / 尖脊字 / 倒角）
+from PySide6.QtCore import QPoint as _QPt
+def _qclick(w, fx=0.5, fy=0.5):
+    _QTest.mouseClick(w, _Qt.MouseButton.LeftButton, _Qt.KeyboardModifier.NoModifier,
+                      _QPt(int(w.width() * fx), int(w.height() * fy)))
+    pump(120)
+st.new_document("letters"); res = wait_build(20000)
+_lp_auto = win.page_modeling.panel
+if _lp_auto._controls["arc_enabled"].isChecked():
+    _qclick(_lp_auto._controls["arc_enabled"]); res = wait_build(20000)
+_ls0 = res.size
+_qclick(_lp_auto._controls["arc_dir"], 0.78, 0.5)
+res = wait_build(35000)
+check("发光字：点击「下拱」自动开启弧形排版并真实重建模型",
+      st.params.get("arc_enabled") is True and st.params.get("arc_dir") == "down" and _lp_auto._controls["arc_enabled"].isChecked()
+      and res.ok and (abs(res.size[0] - _ls0[0]) > 0.8 or abs(res.size[1] - _ls0[1]) > 0.8),
+      f"enabled={st.params.get('arc_enabled')} dir={st.params.get('arc_dir')} {_ls0} -> {res.size}")
+st.new_document("letters"); res = wait_build(20000)
+if _lp_auto._controls["sharp_enabled"].isChecked():
+    _qclick(_lp_auto._controls["sharp_enabled"]); res = wait_build(20000)
+_lz0 = res.size[2]
+_qclick(_lp_auto._controls["sharp_length"].slider, 0.55, 0.5)
+res = wait_build(35000)
+check("发光字：拖动/点击「尖脊高度」滑块自动开启尖脊字并真实变厚",
+      st.params.get("sharp_enabled") is True and _lp_auto._controls["sharp_enabled"].isChecked() and res.ok and res.size[2] > _lz0 + 1.0,
+      f"sharp={st.params.get('sharp_enabled')} z {_lz0} -> {res.size[2]}")
+
+st.new_document("solid"); res = wait_build(20000)
+_sp_auto = win.page_solid.panel
+if _sp_auto._controls["arc_enabled"].isChecked():
+    _qclick(_sp_auto._controls["arc_enabled"]); res = wait_build(20000)
+_ss0 = res.size
+_qclick(_sp_auto._controls["arc_dir"], 0.78, 0.5)
+res = wait_build(35000)
+check("立体字：点击「下拱」自动开启弧形排版并真实重建模型",
+      st.params.get("arc_enabled") is True and st.params.get("arc_dir") == "down" and _sp_auto._controls["arc_enabled"].isChecked()
+      and res.ok and (abs(res.size[0] - _ss0[0]) > 0.8 or abs(res.size[1] - _ss0[1]) > 0.8),
+      f"enabled={st.params.get('arc_enabled')} dir={st.params.get('arc_dir')} {_ss0} -> {res.size}")
+st.new_document("solid"); res = wait_build(20000)
+if _sp_auto._controls["arc_enabled"].isChecked():
+    _qclick(_sp_auto._controls["arc_enabled"]); res = wait_build(20000)
+_sr0 = float(st.params.get("arc_radius"))
+_qclick(_sp_auto._controls["arc_radius"].slider, 0.30, 0.5)
+res = wait_build(35000)
+check("立体字：关闭状态下点击「弧形半径」滑块自动开启弧形排版并真实变弯",
+      st.params.get("arc_enabled") is True and _sp_auto._controls["arc_enabled"].isChecked() and abs(float(st.params.get("arc_radius")) - _sr0) > 20 and res.ok
+      and (abs(res.size[0] - _ss0[0]) > 0.8 or abs(res.size[1] - _ss0[1]) > 0.8),
+      f"radius {_sr0} -> {st.params.get('arc_radius')} size={res.size}")
+st.new_document("solid"); res = wait_build(20000)
+if _sp_auto._controls["bevel_enabled"].isChecked():
+    _qclick(_sp_auto._controls["bevel_enabled"]); res = wait_build(20000)
+_qclick(_sp_auto._controls["bevel_profile"], 0.5, 0.5)
+res = wait_build(45000)
+check("立体字：点击倒角样式「圆弧过渡」自动开启倒角并重建",
+      st.params.get("bevel_enabled") is True and st.params.get("bevel_profile") == "round" and _sp_auto._controls["bevel_enabled"].isChecked() and res.ok,
+      f"bevel={st.params.get('bevel_enabled')} profile={st.params.get('bevel_profile')}")
 
 # 9) 令牌验证（5 天有效期 / 启动闸门 / 设置页状态）
 import base64 as _b64, tempfile as _tf

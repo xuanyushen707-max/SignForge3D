@@ -80,17 +80,19 @@ class SolidParamsPanel(_BasePanel):
         seg_al.changed.connect(lambda k: (not self._syncing) and st.set_param("align", k, "修改对齐方式", debounce=30))
         self._controls["align"] = seg_al
         card.add_widget(seg_al)
-        # ---- 弧形排版（上拱 / 下拱）
-        self.bind_toggle(card, "arc_enabled", "弧形排版", "每个字沿圆弧旋转排布（上拱 / 下拱），适合拱形门头与招牌；每行文字独立成弧")
-        self.bind_slider(card, "arc_radius", "弧形半径", 80, 2000, 10, 0, "mm", "半径越小弧度越弯；建议不小于该行文字总宽的一半")
+        # ---- 弧形排版（上拱 / 下拱）：调整半径或方向自动开启弧形排版
+        self.bind_toggle(card, "arc_enabled", "弧形排版", "每个字沿圆弧旋转排布（上拱 / 下拱），适合拱形门头与招牌；每行文字独立成弧。点击上拱/下拱或调整弧形半径会自动开启")
+        self.bind_slider(card, "arc_radius", "弧形半径", 80, 2000, 10, 0, "mm", "半径越小弧度越弯；调整半径会自动开启弧形排版", master="arc_enabled")
         seg_arc = SegmentControl([("up", "上拱（中间高）"), ("down", "下拱（中间低）")], st.params.get("arc_dir", "up"), card)
-        seg_arc.changed.connect(lambda k: (not self._syncing) and st.set_param("arc_dir", k, "切换弧形方向", debounce=20))
+        seg_arc.changed.connect(lambda k: (not self._syncing) and self._on_segment("arc_dir", k, "切换弧形方向", master="arc_enabled", debounce=20))
         self._controls["arc_dir"] = seg_arc
         card.add_widget(seg_arc)
+        arc_tip = QLabel("提示：点击上拱/下拱或调整弧形半径会自动开启「弧形排版」，模型立即按圆弧排布；半径越小弯曲越明显。", card)
+        arc_tip.setWordWrap(True); arc_tip.setFont(th.font(11)); self._hint(arc_tip); card.add_widget(arc_tip)
         # ---- 尖脊字（广告行业“尖鼓字 / 尖脊字”：正面从轮廓边缘向笔画中线隆起成脊）
         self.bind_toggle(card, "sharp_enabled", "尖脊字（广告尖脊 / 尖鼓）",
                          "广告行业常用的尖脊字效果：笔画正面从轮廓边缘向笔画中心线隆起，沿笔画中线形成一条尖脊（屋脊形折面），外轮廓与字宽不变；发光字作用于透光面板，立体字作用于正面，可与弧形排版、倒角、3MF 导出叠加使用")
-        self.bind_slider(card, "sharp_length", "尖脊高度", 1.0, 10.0, 0.5, 1, "mm", "笔画最宽处脊线抬高的最大高度（默认 5 mm）；较细笔画按宽度等比例起脊，脊线连续自然。建议 3–8 mm；过高会使细笔画过陡，过低则脊线不明显")
+        self.bind_slider(card, "sharp_length", "尖脊高度", 1.0, 10.0, 0.5, 1, "mm", "笔画最宽处脊线抬高的最大高度（默认 5 mm）；调整高度会自动开启尖脊字", master="sharp_enabled")
         # ---- 图纸导入自动生成（DXF）
         row_o = QWidget(card); ol = QHBoxLayout(row_o); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(6)
         self.btn_outline = FluentButton("导入 DXF 图纸自动生成…", "secondary", "import", row_o, height=30)
@@ -120,16 +122,16 @@ class SolidParamsPanel(_BasePanel):
         card = self.add_card("bevel", "字体倒角（圆滑过渡 · 打印友好）", "face")
         self.bind_toggle(card, "bevel_enabled", "启用字体倒角",
                          "对立体字边缘做圆滑倒角：去掉锋利直角，边缘过渡连续、手感圆润、打印更耐磕碰")
-        self.bind_slider(card, "bevel_size", "倒角大小", 0.2, 5.0, 0.1, 1, "mm", "沿边缘削去的宽度；圆弧 / S 形的圆弧半径≈该值，越大过渡越平缓（建议 0.8–2.5 mm）")
+        self.bind_slider(card, "bevel_size", "倒角大小", 0.2, 5.0, 0.1, 1, "mm", "沿边缘削去的宽度；圆弧 / S 形的圆弧半径≈该值，越大过渡越平缓（建议 0.8–2.5 mm）；调整会自动开启倒角", master="bevel_enabled")
         seg_prof = SegmentControl([("chamfer", "直线斜切"), ("round", "圆弧过渡"), ("soft", "S 形柔弧")], st.params.get("bevel_profile", "soft"), card)
-        seg_prof.changed.connect(lambda k: (not self._syncing) and st.set_param("bevel_profile", k, "切换倒角样式", debounce=30))
+        seg_prof.changed.connect(lambda k: (not self._syncing) and self._on_segment("bevel_profile", k, "切换倒角样式", master="bevel_enabled", debounce=30))
         self._controls["bevel_profile"] = seg_prof
         card.add_widget(seg_prof)
         self.bind_toggle(card, "bevel_auto_segments", "自动平滑分段（推荐）",
                          "按倒角大小以约 0.11 mm 弦长自动细分 6–24 段，弧面更圆滑；关闭后可在下方手动设置分段")
-        self.bevel_seg_slider = self.bind_slider(card, "bevel_segments", "倒角分段", 1, 24, 1, 0, "段", "手动分段数（关闭自动平滑分段后生效；建议 ≥ 12，越大越圆滑）")
+        self.bevel_seg_slider = self.bind_slider(card, "bevel_segments", "倒角分段", 1, 24, 1, 0, "段", "手动分段数（关闭自动平滑分段后生效；建议 ≥ 12，越大越圆滑）", master="bevel_enabled")
         seg_wh = SegmentControl([("front", "正面"), ("back", "背面"), ("both", "双面")], st.params.get("bevel_where", "front"), card)
-        seg_wh.changed.connect(lambda k: (not self._syncing) and st.set_param("bevel_where", k, "切换倒角位置", debounce=30))
+        seg_wh.changed.connect(lambda k: (not self._syncing) and self._on_segment("bevel_where", k, "切换倒角位置", master="bevel_enabled", debounce=30))
         self._controls["bevel_where"] = seg_wh
         card.add_widget(seg_wh)
         self.bevel_tip = QLabel("", card)
@@ -140,17 +142,17 @@ class SolidParamsPanel(_BasePanel):
         card = self.add_card("backing", "透明底板与背面连接筋", "face")
         self.bind_toggle(card, "backing_enabled", "启用透明底板",
                          "在立体字下方加一层薄透明底板（如 0.6 mm 透明 PETG / 亚克力效果），文字凸起在底板上，整体可拿起；3MF 中为独立零件，可分配透明/浅色耗材")
-        self.bind_slider(card, "backing_thickness", "底板厚度", 0.3, 3.0, 0.1, 1, "mm", "典型透明底厚度 0.6 mm")
-        self.bind_slider(card, "backing_margin", "底板轮廓外扩", 0.5, 12.0, 0.5, 1, "mm", "透明底板沿文字轮廓向外扩展的宽度")
+        self.bind_slider(card, "backing_thickness", "底板厚度", 0.3, 3.0, 0.1, 1, "mm", "典型透明底厚度 0.6 mm；调整会自动开启透明底板", master="backing_enabled")
+        self.bind_slider(card, "backing_margin", "底板轮廓外扩", 0.5, 12.0, 0.5, 1, "mm", "透明底板沿文字轮廓向外扩展的宽度；调整会自动开启透明底板", master="backing_enabled")
         self.bind_color(card, "backing_color", "透明底板颜色", "浅蓝 / 乳白模拟透明材料；3MF 中保留独立颜色")
         self.bind_toggle(card, "translucent_preview", "半透明预览", "仅影响屏幕预览透明度，不代表 3MF 中的真实透光率", rebuild=False)
         div_b = QFrame(card); div_b.setFixedHeight(1); div_b.setStyleSheet(f"background: {th.theme().border};")
         card.add_widget(div_b)
         self.bind_toggle(card, "connectors_enabled", "背面深色连接筋（断笔/断字补强）",
                          "字体笔画或字母不连贯、断开时，自动在背面底层加细小深色连接筋，把断开的部件连成整体；颜色偏深，正面看起来不明显")
-        self.bind_slider(card, "connector_width", "连接筋宽度", 1.2, 6.0, 0.2, 1, "mm")
-        self.bind_slider(card, "connector_thickness", "连接筋厚度", 0.4, 3.0, 0.1, 1, "mm", "位于最底层（文字 / 透明底板之下），不改变正面外观")
-        self.bind_slider(card, "connector_max_gap", "最大连接跨度", 2, 30, 1, 0, "mm", "只连接间距不超过该值的断开笔画 / 部件")
+        self.bind_slider(card, "connector_width", "连接筋宽度", 1.2, 6.0, 0.2, 1, "mm", "调整会自动开启背面连接筋", master="connectors_enabled")
+        self.bind_slider(card, "connector_thickness", "连接筋厚度", 0.4, 3.0, 0.1, 1, "mm", "位于最底层（文字 / 透明底板之下），不改变正面外观；调整会自动开启连接筋", master="connectors_enabled")
+        self.bind_slider(card, "connector_max_gap", "最大连接跨度", 2, 30, 1, 0, "mm", "只连接间距不超过该值的断开笔画 / 部件；调整会自动开启连接筋", master="connectors_enabled")
         self.bind_color(card, "connector_color", "连接筋颜色", "建议黑色 / 深灰，在背面不显眼")
         tip_bk = QLabel("层叠顺序（自下而上）：背面连接筋 → 透明底板 → 立体字。三者均为独立零件与颜色，导出 3MF 可分别分配耗材槽位。", card)
         tip_bk.setWordWrap(True); tip_bk.setFont(th.font(11)); self._hint(tip_bk)

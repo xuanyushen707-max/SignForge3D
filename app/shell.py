@@ -355,7 +355,7 @@ class _IssueChip(QWidget):
         active = self.count > 0
         if self._hover:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(col if active else t.c("text"), 0.12)
+            p.setBrush(th.qcolor(col if active else t.c("text"), 0.12))
             p.drawRoundedRect(QRectF(0, 1, self.width(), self.height() - 2), 6, 6)
         fg = col if active else t.c("text_mute")
         pm = icons.pixmap("error" if self.level == "error" else "warning", fg.name(), 13, sw=1.8)

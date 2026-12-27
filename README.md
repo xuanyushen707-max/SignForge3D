@@ -9,13 +9,23 @@
 
 ## 下载安装（Windows 10/11 64 位）
 
-- **直接下载安装包（最新版）**：保留 GitHub Releases 原链接为主下载 — [GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 推荐下载 **`SignForge3D-Setup-v1.11.3.exe`**（标准安装包，双击按向导安装，自动创建开始菜单 / 桌面快捷方式并带卸载程序）；也可下载 `SignForge3D-v1.11.3-win64.zip`（绿色免安装版，解压即用）。如访问 GitHub 较慢，可使用官网同文件镜像：`https://yudian.runs-on.dev/signforge/downloads/SignForge3D-Setup-v1.11.3.exe`（软件内一键更新优先用官网更新包，GitHub 同文件自动回退）。
+- **直接下载安装包（最新版）**：保留 GitHub Releases 原链接为主下载 — [GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 推荐下载 **`SignForge3D-Setup-v1.11.4.exe`**（标准安装包，双击按向导安装，自动创建开始菜单 / 桌面快捷方式并带卸载程序）；也可下载 `SignForge3D-v1.11.4-win64.zip`（绿色免安装版，解压即用）。如访问 GitHub 较慢，可使用官网同文件镜像：`https://yudian.runs-on.dev/signforge/downloads/SignForge3D-Setup-v1.11.4.exe`（软件内一键更新优先用官网更新包，GitHub 同文件自动回退）。
   > 首次运行如出现 Windows Defender SmartScreen「Windows 已保护你的电脑」蓝色提示（未签名新软件的常规拦截），请点击 **「更多信息 → 仍要运行」**。
 - **使用手册**：[使用说明.md](使用说明.md)（安装启动、各模块建模步骤、打印机选择、导出、Bambu Studio 一键打印、FAQ）。
 - **许可**：个人、工作室、商铺可免费使用（含店铺经营生产），**禁止二次售卖**（禁止转售安装包 / 源码、付费分发、上架收费平台等），详见 [LICENSE](LICENSE)。
 - **开源仓库**：<https://github.com/xuanyushen707-max/SignForge3D>
 
 ---
+
+## 0. v1.11.4 弧形排版/子项控件自动开启修复（本轮迭代）
+
+| 功能 | 说明 |
+| --- | --- |
+| **修复：弧形排版「上拱 / 下拱 / 弧形半径」点了模型没反应** | 根因：弧形排版总开关默认关闭；旧版调整上拱/下拱或半径时只改参数、不打开总开关，模型保持直排，看起来像按钮无效。现改为：**点击上拱/下拱或拖动/点击弧形半径滑块会自动开启「弧形排版」**（总开关同步变蓝、合并为一条撤销记录、立即按圆弧重建模型），并在控件下方显示提示文案；发光字与立体字面板同时生效。 |
+| **同类修复：其他主从控件调整子项自动开启总开关** | 尖脊高度→自动开启尖脊字；倒角大小/样式/位置/分段→自动开启倒角；底板厚度/外扩→自动开启透明底板；连接筋宽度/厚度/跨度→自动开启连接筋；加强筋厚度/间距→自动开启加强筋；LED 各项尺寸/公差/卡扣→自动开启 LED 灯条；立牌底座各尺寸/样式→自动开启立牌底座；标牌边框宽度/高度/内缩→自动开启边框 / 装饰内边框。同时新增 `AppState.set_params_batch()` 合并主从参数为单次撤销与重建。 |
+| **修复：状态栏警告芯片 hover 绘制异常** | `app/shell.py:358` `QPainter.setBrush(col, 0.12)` 参数错误导致鼠标移过状态栏警告计数时报 `TypeError`，已改为 `th.qcolor(..., 0.12)`。 |
+| **真实鼠标点击验证（非直接改状态）** | 使用系统级鼠标点击（Win32 鼠标事件 + 125% DPI 校正）在真实窗口验证：左侧导航 9 项切换、立体字「下拱/上拱/关闭/弧形半径/尖脊高度/倒角圆弧/底板厚度」、发光字「下拱/尖脊高度」、顶栏主题切换、生成模型、撤销全部真实响应并重建模型（如立体字下拱 238.69×81.0 → 380.54×98.53mm；发光字下拱 252.1×120.0 → 385.78×138.19mm；尖脊高度 14.0 → 19.5mm）；同时验证未保存修改切换工作区会弹确认框的原有防丢失逻辑。 |
+| **验证与发布** | 核心测试 80 passed；UI 端到端 **258 passed, 0 failed**（新增 5 项自动开启总开关+模型重建检查）；打包版 `--smoke` 通过；版本 v1.11.4。 |
 
 ## 0. v1.11.3 自动连接校验与服务器连通性修复（本轮迭代）
 
@@ -41,7 +51,7 @@
 
 | 功能 | 说明 |
 | --- | --- |
-| **改为标准 Windows 安装包（Inno Setup）** | 新增 `installer/SignForge3D.iss` 与 `installer/ChineseSimplified.isl`：生成中文安装向导 `SignForge3D-Setup-v1.11.3.exe`（约 79.5 MB）——选择目录、可选桌面快捷方式、自动创建开始菜单「SignForge 3D」、写入卸载程序、附带使用说明 / LICENSE；默认当前用户安装（`%LOCALAPPDATA%\Programs\SignForge3D`），无需管理员权限且软件内自动更新可正常覆盖。 |
+| **改为标准 Windows 安装包（Inno Setup）** | 新增 `installer/SignForge3D.iss` 与 `installer/ChineseSimplified.isl`：生成中文安装向导 `SignForge3D-Setup-v1.11.4.exe`（约 79.5 MB）——选择目录、可选桌面快捷方式、自动创建开始菜单「SignForge 3D」、写入卸载程序、附带使用说明 / LICENSE；默认当前用户安装（`%LOCALAPPDATA%\Programs\SignForge3D`），无需管理员权限且软件内自动更新可正常覆盖。 |
 | **exe / 安装包版本信息** | 新增 `installer/version_info.txt` 并接入 `build_exe.bat`：`SignForge3D.exe` 与安装包均带产品名 SignForge 3D、公司 羽电工作室、文件描述、版本 1.11.1.0 等完整版本资源。 |
 | **更新清单支持安装包地址** | `core/updater.py` 清单 / GitHub 回退解析新增 `installer_url` / `installer_size_bytes` / `installer_sha256` 字段；软件内一键更新继续使用绿色 ZIP（兼容 v1.10 / v1.11 客户端），官网主下载按钮改为安装包，同时保留「绿色免安装版（ZIP）」入口与 SmartScreen「更多信息 → 仍要运行」说明。 |
 | **延续 v1.11.0 功能** | 尖脊字（广告尖脊 / 尖鼓：发光字面板与立体字正面起脊）、服务器令牌验证（5 天有效期，到期重新联网验证）、一键自动更新、S 形柔弧 / 圆弧 / 直线斜切倒角、本地字库、弧形排版、参数预设等全部保留。 |

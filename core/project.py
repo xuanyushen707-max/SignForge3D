@@ -7,7 +7,7 @@ import os
 import time
 
 APP_NAME = "SignForge 3D"
-APP_VERSION = "1.11.3"
+APP_VERSION = "1.11.4"
 PROJECT_EXT = ".signforge"
 PROJECT_VERSION = 1
 

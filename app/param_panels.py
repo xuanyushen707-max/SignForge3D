@@ -195,20 +195,65 @@ class _BasePanel(QWidget):
 
     # ---- 绑定辅助
     def bind_slider(self, card: CollapsibleCard, path: str, label: str, mn: float, mx: float, step: float,
-                    dec: int = 1, unit: str = "mm", hint: str = "", label_text: str | None = None, row_key: str | None = None):
+                    dec: int = 1, unit: str = "mm", hint: str = "", label_text: str | None = None, row_key: str | None = None,
+                    master: str | None = None):
+        """绑定滑块控件；master 指定上级开关参数路径，用户拖动/点击滑块时会自动开启上级开关（避免开关未开时调整无效）。"""
         v = float(self.state.get_param(path, mn) or 0.0)
         ps = ParamSlider(label if label_text is None else label_text, mn, mx, v, step, dec, unit, hint, card)
-        ps.valueChanged.connect(lambda val, p=path, lb=label: self._on_slider(p, val, lb))
+        ps.valueChanged.connect(lambda val, p=path, lb=label, ms=master: self._on_slider(p, val, lb, ms))
         self._controls[path] = ps
         if row_key:
             self._rows[row_key] = ps
         card.add_widget(ps)
         return ps
 
-    def _on_slider(self, path: str, val: float, label: str):
+    def _sync_control_value(self, path: str):
+        """把某个参数的当前值同步回对应控件（不触发参数写回）。"""
+        ctrl = self._controls.get(path)
+        val = self.state.get_param(path)
+        if ctrl is None or val is None:
+            return
+        was = self._syncing
+        self._syncing = True
+        try:
+            if isinstance(ctrl, ParamSlider):
+                ctrl.setValue(float(val))
+            elif isinstance(ctrl, ToggleSwitch):
+                ctrl.blockSignals(True); ctrl.setChecked(bool(val)); ctrl.blockSignals(False)
+                try:
+                    ctrl._animate(bool(val))
+                except Exception:
+                    ctrl._pos = 1.0 if val else 0.0
+                    ctrl.update()
+            elif isinstance(ctrl, SegmentControl):
+                ctrl.setCurrent(str(val), emit=False)
+        finally:
+            self._syncing = was
+
+    def _on_slider(self, path: str, val: float, label: str, master: str | None = None):
         if self._syncing:
             return
-        self.state.set_param(path, float(val), label, debounce=160)
+        updates = {path: float(val)}
+        if master and not bool(self.state.get_param(master)):
+            updates[master] = True
+        if len(updates) > 1:
+            self.state.set_params_batch(updates, label, debounce=140)
+            self._sync_control_value(master)
+        else:
+            self.state.set_param(path, float(val), label, debounce=160)
+
+    def _on_segment(self, path: str, value, label: str, master: str | None = None, debounce: int = 30):
+        """分段控件通用回调：同步写入参数；master 指定上级开关时自动开启。"""
+        if self._syncing:
+            return
+        updates = {path: value}
+        if master and not bool(self.state.get_param(master)):
+            updates[master] = True
+        if len(updates) > 1:
+            self.state.set_params_batch(updates, label, debounce=debounce)
+            self._sync_control_value(master)
+        else:
+            self.state.set_param(path, value, label, debounce=debounce)
 
     def bind_toggle(self, card: CollapsibleCard, path: str, label: str, hint: str = "", rebuild: bool = True, row_key: str | None = None):
         tg = ToggleSwitch(card, bool(self.state.get_param(path, False)))
@@ -395,17 +440,19 @@ class LetterParamsPanel(_BasePanel):
         seg.changed.connect(lambda k: (not self._syncing) and st.set_param("align", k, "修改对齐方式", debounce=30))
         self._controls["align"] = seg
         card.add_widget(seg)
-        # ---- 弧形排版（上拱 / 下拱）
-        self.bind_toggle(card, "arc_enabled", "弧形排版", "每个字沿圆弧旋转排布（上拱 / 下拱），适合拱形门头与招牌；每行文字独立成弧")
-        self.bind_slider(card, "arc_radius", "弧形半径", 80, 2000, 10, 0, "mm", "半径越小弧度越弯；建议不小于该行文字总宽的一半")
+        # ---- 弧形排版（上拱 / 下拱）：调整半径或方向自动开启弧形排版
+        self.bind_toggle(card, "arc_enabled", "弧形排版", "每个字沿圆弧旋转排布（上拱 / 下拱），适合拱形门头与招牌；每行文字独立成弧。点击上拱/下拱或调整弧形半径会自动开启")
+        self.bind_slider(card, "arc_radius", "弧形半径", 80, 2000, 10, 0, "mm", "半径越小弧度越弯；调整半径会自动开启弧形排版", master="arc_enabled")
         seg_arc = SegmentControl([("up", "上拱（中间高）"), ("down", "下拱（中间低）")], st.params.get("arc_dir", "up"), card)
-        seg_arc.changed.connect(lambda k: (not self._syncing) and st.set_param("arc_dir", k, "切换弧形方向", debounce=20))
+        seg_arc.changed.connect(lambda k: (not self._syncing) and self._on_segment("arc_dir", k, "切换弧形方向", master="arc_enabled", debounce=20))
         self._controls["arc_dir"] = seg_arc
         card.add_widget(seg_arc)
+        arc_tip = QLabel("提示：点击上拱/下拱或调整弧形半径会自动开启「弧形排版」，模型立即按圆弧排布；半径越小弯曲越明显。", card)
+        arc_tip.setWordWrap(True); arc_tip.setFont(th.font(11)); arc_tip.setStyleSheet(f"color: {th.theme().text_mute}; background: transparent;"); card.add_widget(arc_tip)
         # ---- 尖脊字（广告行业“尖鼓字 / 尖脊字”：正面从轮廓边缘向笔画中线隆起成脊）
         self.bind_toggle(card, "sharp_enabled", "尖脊字（广告尖脊 / 尖鼓）",
                          "广告行业常用的尖脊字效果：笔画正面从轮廓边缘向笔画中心线隆起，沿笔画中线形成一条尖脊（屋脊形折面），外轮廓与字宽不变；发光字作用于透光面板，立体字作用于正面，可与弧形排版、倒角、3MF 导出叠加使用")
-        self.bind_slider(card, "sharp_length", "尖脊高度", 1.0, 10.0, 0.5, 1, "mm", "笔画最宽处脊线抬高的最大高度（默认 5 mm）；较细笔画按宽度等比例起脊，脊线连续自然。建议 3–8 mm；过高会使细笔画过陡，过低则脊线不明显")
+        self.bind_slider(card, "sharp_length", "尖脊高度", 1.0, 10.0, 0.5, 1, "mm", "笔画最宽处脊线抬高的最大高度（默认 5 mm）；调整高度会自动开启尖脊字", master="sharp_enabled")
         # ---- 图纸导入自动生成（DXF）
         row_o = QWidget(card); ol = QHBoxLayout(row_o); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(6)
         self.btn_outline = FluentButton("导入 DXF 图纸自动生成…", "secondary", "import", row_o, height=30)
@@ -430,8 +477,8 @@ class LetterParamsPanel(_BasePanel):
         self.bind_slider(card, "wall", "侧壁厚度", 1.2, 6.0, 0.1, 2, "mm", "低于 0.8mm 将提示壁厚不足")
         self.bind_slider(card, "back_thickness", "背板厚度", 0.8, 8.0, 0.1, 2, "mm")
         self.bind_toggle(card, "ribs", "加强筋", "在字腔内生成竖向加强筋，提升大尺寸字的刚度")
-        self.bind_slider(card, "rib_thickness", "加强筋厚度", 0.8, 3.0, 0.1, 2, "mm")
-        self.bind_slider(card, "rib_spacing", "加强筋间距", 8, 60, 1, 0, "mm")
+        self.bind_slider(card, "rib_thickness", "加强筋厚度", 0.8, 3.0, 0.1, 2, "mm", master="ribs")
+        self.bind_slider(card, "rib_spacing", "加强筋间距", 8, 60, 1, 0, "mm", master="ribs")
 
         # ---------- 3. 透光面板 ----------
         card = self.add_card("face", *CARD_TITLES["face"])
@@ -447,17 +494,17 @@ class LetterParamsPanel(_BasePanel):
         # ---------- 4. LED 灯条与卡扣 ----------
         card = self.add_card("led", *CARD_TITLES["led"])
         self.bind_toggle(card, "led.enabled", "启用 LED 灯条与单向倒钩卡扣", "生成灯条参考实体，并在灯条两侧自动生成立式悬臂倒钩卡扣（单向锁紧：下压卡入、上拔锁死，可打印）")
-        self.bind_slider(card, "led.length", "灯条长度", 10, 160, 1, 1, "mm", "LED 灯条（硬灯条 / 铝基灯条）的长度")
-        self.bind_slider(card, "led.width", "灯条宽度", 4, 30, 0.5, 1, "mm", "灯条截面宽度（卡扣两侧夹壁的夹持方向）")
-        self.bind_slider(card, "led.height", "灯条高度", 1.5, 15, 0.5, 1, "mm", "灯条截面高度/厚度")
-        self.bind_slider(card, "led.tolerance", "安装公差", 0.1, 0.8, 0.05, 2, "mm", "灯条与卡扣夹壁/压桥之间的单侧间隙")
-        self.bind_slider(card, "led.clip_wall", "卡扣壁厚", 0.8, 3.0, 0.1, 1, "mm")
-        self.bind_slider(card, "led.clip_width", "卡扣宽度", 2.5, 12.0, 0.5, 1, "mm", "每根卡柱沿灯条长度方向的宽度")
-        self.bind_slider(card, "led.clip_bridge", "倒钩高度", 0.6, 4.0, 0.1, 1, "mm", "卡柱顶部单向倒钩的竖向高度（斜面导入 + 水平锁紧肩）")
-        self.bind_slider(card, "led.grip", "倒钩卡紧量", 0.2, 2.5, 0.1, 2, "mm", "倒钩伸过灯条侧边的水平距离：灯条压入后倒钩扣住灯条顶边，只能下压不能上拔")
-        self.bind_slider(card, "led.clips_per_strip", "每根灯条卡扣对数", 1, 4, 1, 0, "对")
-        self.bind_slider(card, "led.spacing", "灯条间距", 2, 60, 1, 0, "mm", "相邻灯条之间的间距（自动布局）")
-        self.bind_slider(card, "led.margin", "边界安全距离", 0, 10, 0.5, 1, "mm", "灯条/卡扣到内腔侧壁的最小距离")
+        self.bind_slider(card, "led.length", "灯条长度", 10, 160, 1, 1, "mm", "LED 灯条（硬灯条 / 铝基灯条）的长度", master="led.enabled")
+        self.bind_slider(card, "led.width", "灯条宽度", 4, 30, 0.5, 1, "mm", "灯条截面宽度（卡扣两侧夹壁的夹持方向）", master="led.enabled")
+        self.bind_slider(card, "led.height", "灯条高度", 1.5, 15, 0.5, 1, "mm", "灯条截面高度/厚度", master="led.enabled")
+        self.bind_slider(card, "led.tolerance", "安装公差", 0.1, 0.8, 0.05, 2, "mm", "灯条与卡扣夹壁/压桥之间的单侧间隙", master="led.enabled")
+        self.bind_slider(card, "led.clip_wall", "卡扣壁厚", 0.8, 3.0, 0.1, 1, "mm", master="led.enabled")
+        self.bind_slider(card, "led.clip_width", "卡扣宽度", 2.5, 12.0, 0.5, 1, "mm", "每根卡柱沿灯条长度方向的宽度", master="led.enabled")
+        self.bind_slider(card, "led.clip_bridge", "倒钩高度", 0.6, 4.0, 0.1, 1, "mm", "卡柱顶部单向倒钩的竖向高度（斜面导入 + 水平锁紧肩）", master="led.enabled")
+        self.bind_slider(card, "led.grip", "倒钩卡紧量", 0.2, 2.5, 0.1, 2, "mm", "倒钩伸过灯条侧边的水平距离：灯条压入后倒钩扣住灯条顶边，只能下压不能上拔", master="led.enabled")
+        self.bind_slider(card, "led.clips_per_strip", "每根灯条卡扣对数", 1, 4, 1, 0, "对", master="led.enabled")
+        self.bind_slider(card, "led.spacing", "灯条间距", 2, 60, 1, 0, "mm", "相邻灯条之间的间距（自动布局）", master="led.enabled")
+        self.bind_slider(card, "led.margin", "边界安全距离", 0, 10, 0.5, 1, "mm", "灯条/卡扣到内腔侧壁的最小距离", master="led.enabled")
         cpb = ColorPickerButton(st.params["led"].get("preview_color", "#FFD166"), card)
         cpb.colorChanged.connect(self._on_led_preview_color)
         self._controls["led.preview_color"] = cpb
@@ -586,19 +633,19 @@ class LetterParamsPanel(_BasePanel):
         card = self.add_card("stand", "立牌底座", "bed")
         self.bind_toggle(card, "stand.enabled", "启用立牌底座（立牌发光字）", "文字整体立起并立在底座顶面上（正面朝向观察者，不再平躺）；底座内部空心、开口在最下方，底座与字连接处自动开接线孔供灯条导线穿入底座")
         seg_st = SegmentControl([("rounded", "圆角底座"), ("box", "直角底座"), ("stepped", "双层台阶")], st.params["stand"].get("style", "rounded"), card)
-        seg_st.changed.connect(lambda k: (not self._syncing) and st.set_param("stand.style", k, "切换底座样式", debounce=20))
+        seg_st.changed.connect(lambda k: (not self._syncing) and self._on_segment("stand.style", k, "切换底座样式", master="stand.enabled", debounce=20))
         self._controls["stand.style"] = seg_st
         card.add_widget(seg_st)
-        self.bind_slider(card, "stand.width", "底座长度", 0, 800, 5, 0, "mm", "0 = 自动（文字总宽 + 40 mm）")
-        self.bind_slider(card, "stand.depth", "底座深度", 0, 150, 1, 0, "mm", "0 = 自动（底壳深度 + 16 mm）")
-        self.bind_slider(card, "stand.height", "底座高度", 10, 80, 1, 0, "mm")
-        self.bind_slider(card, "stand.wall", "底座壁厚", 1.2, 6.0, 0.2, 1, "mm", "空心底座侧壁厚度（内部中空）")
-        self.bind_slider(card, "stand.top_thickness", "底座顶板厚度", 1.2, 6.0, 0.2, 1, "mm", "空心底座顶板厚度（底部开口）")
+        self.bind_slider(card, "stand.width", "底座长度", 0, 800, 5, 0, "mm", "0 = 自动（文字总宽 + 40 mm）", master="stand.enabled")
+        self.bind_slider(card, "stand.depth", "底座深度", 0, 150, 1, 0, "mm", "0 = 自动（底壳深度 + 16 mm）", master="stand.enabled")
+        self.bind_slider(card, "stand.height", "底座高度", 10, 80, 1, 0, "mm", master="stand.enabled")
+        self.bind_slider(card, "stand.wall", "底座壁厚", 1.2, 6.0, 0.2, 1, "mm", "空心底座侧壁厚度（内部中空）", master="stand.enabled")
+        self.bind_slider(card, "stand.top_thickness", "底座顶板厚度", 1.2, 6.0, 0.2, 1, "mm", "空心底座顶板厚度（底部开口）", master="stand.enabled")
         self.bind_toggle(card, "stand.wire_hole_enabled", "底座与字连接处开接线孔", "在每个字底部与底座顶板连接处自动开圆形接线孔，灯条导线可穿入空心底座")
-        self.bind_slider(card, "stand.wire_hole_d", "接线孔直径", 2.0, 12.0, 0.5, 1, "mm")
-        self.bind_slider(card, "stand.radius", "圆角半径", 0, 40, 1, 0, "mm", row_key="row_stand_radius")
-        self.bind_slider(card, "stand.step_height", "台阶高度", 2, 30, 1, 0, "mm", row_key="row_stand_step1")
-        self.bind_slider(card, "stand.step_inset", "台阶内缩", 2, 30, 1, 0, "mm", row_key="row_stand_step2")
+        self.bind_slider(card, "stand.wire_hole_d", "接线孔直径", 2.0, 12.0, 0.5, 1, "mm", master="stand.enabled")
+        self.bind_slider(card, "stand.radius", "圆角半径", 0, 40, 1, 0, "mm", row_key="row_stand_radius", master="stand.enabled")
+        self.bind_slider(card, "stand.step_height", "台阶高度", 2, 30, 1, 0, "mm", row_key="row_stand_step1", master="stand.enabled")
+        self.bind_slider(card, "stand.step_inset", "台阶内缩", 2, 30, 1, 0, "mm", row_key="row_stand_step2", master="stand.enabled")
         self.bind_color(card, "stand.color", "底座颜色", "立牌底座颜色")
 
         # ---------- 6. 颜色材料 ----------
@@ -1160,12 +1207,12 @@ class SignParamsPanel(_BasePanel):
         # 边框
         card = self.add_card("border", "边框", "face")
         self.bind_toggle(card, "border_enabled", "启用凸起边框")
-        self.bind_slider(card, "border_width", "边框宽度", 1, 20, 0.5, 1, "mm")
-        self.bind_slider(card, "border_height", "边框高度", 0.4, 5.0, 0.1, 1, "mm")
-        self.bind_slider(card, "border_inset", "边框内缩", 0, 40, 0.5, 1, "mm")
+        self.bind_slider(card, "border_width", "边框宽度", 1, 20, 0.5, 1, "mm", master="border_enabled")
+        self.bind_slider(card, "border_height", "边框高度", 0.4, 5.0, 0.1, 1, "mm", master="border_enabled")
+        self.bind_slider(card, "border_inset", "边框内缩", 0, 40, 0.5, 1, "mm", master="border_enabled")
         self.bind_toggle(card, "border2_enabled", "启用装饰内边框（双线边框）", "在边框内侧再生成一圈细凸起线，常用于装饰性车牌")
-        self.bind_slider(card, "border2_width", "内边框宽度", 0.6, 6.0, 0.2, 1, "mm")
-        self.bind_slider(card, "border2_inset", "内边框内缩", 0.0, 12.0, 0.5, 1, "mm")
+        self.bind_slider(card, "border2_width", "内边框宽度", 0.6, 6.0, 0.2, 1, "mm", master="border2_enabled")
+        self.bind_slider(card, "border2_inset", "内边框内缩", 0.0, 12.0, 0.5, 1, "mm", master="border2_enabled")
 
         # 安装孔位
         card = self.add_card("mount", "安装孔位", "hole")
@@ -1208,19 +1255,19 @@ class SignParamsPanel(_BasePanel):
         card = self.add_card("stand", "立牌灯箱底座", "bed")
         self.bind_toggle(card, "stand.enabled", "启用立牌灯箱底座", "自动把标牌立起并立在底座上；底座内部空心、开口在最下方，标牌与底座连接处自动开接线孔")
         seg_st = SegmentControl([("rounded", "圆角底座"), ("box", "直角底座"), ("stepped", "双层台阶")], st.params["stand"].get("style", "rounded"), card)
-        seg_st.changed.connect(lambda k: (not self._syncing) and st.set_param("stand.style", k, "切换底座样式", debounce=20))
+        seg_st.changed.connect(lambda k: (not self._syncing) and self._on_segment("stand.style", k, "切换底座样式", master="stand.enabled", debounce=20))
         self._controls["stand.style"] = seg_st
         card.add_widget(seg_st)
-        self.bind_slider(card, "stand.width", "底座长度", 0, 800, 5, 0, "mm", "0 = 自动（标牌宽度 + 40 mm）")
-        self.bind_slider(card, "stand.depth", "底座深度", 0, 150, 1, 0, "mm", "0 = 自动（标牌总厚 + 16 mm）")
-        self.bind_slider(card, "stand.height", "底座高度", 10, 80, 1, 0, "mm")
-        self.bind_slider(card, "stand.wall", "底座壁厚", 1.2, 6.0, 0.2, 1, "mm", "空心底座侧壁厚度")
-        self.bind_slider(card, "stand.top_thickness", "底座顶板厚度", 1.2, 6.0, 0.2, 1, "mm", "空心底座顶板厚度（底部开口）")
+        self.bind_slider(card, "stand.width", "底座长度", 0, 800, 5, 0, "mm", "0 = 自动（标牌宽度 + 40 mm）", master="stand.enabled")
+        self.bind_slider(card, "stand.depth", "底座深度", 0, 150, 1, 0, "mm", "0 = 自动（标牌总厚 + 16 mm）", master="stand.enabled")
+        self.bind_slider(card, "stand.height", "底座高度", 10, 80, 1, 0, "mm", master="stand.enabled")
+        self.bind_slider(card, "stand.wall", "底座壁厚", 1.2, 6.0, 0.2, 1, "mm", "空心底座侧壁厚度", master="stand.enabled")
+        self.bind_slider(card, "stand.top_thickness", "底座顶板厚度", 1.2, 6.0, 0.2, 1, "mm", "空心底座顶板厚度（底部开口）", master="stand.enabled")
         self.bind_toggle(card, "stand.wire_hole_enabled", "底座与标牌连接处开接线孔", "在标牌底部与底座顶板连接处自动开圆形接线孔（2 个），供导线穿入空心底座")
-        self.bind_slider(card, "stand.wire_hole_d", "接线孔直径", 2.0, 12.0, 0.5, 1, "mm")
-        self.bind_slider(card, "stand.radius", "圆角半径", 0, 40, 1, 0, "mm", row_key="row_sign_stand_radius")
-        self.bind_slider(card, "stand.step_height", "台阶高度", 2, 30, 1, 0, "mm", row_key="row_sign_stand_step1")
-        self.bind_slider(card, "stand.step_inset", "台阶内缩", 2, 30, 1, 0, "mm", row_key="row_sign_stand_step2")
+        self.bind_slider(card, "stand.wire_hole_d", "接线孔直径", 2.0, 12.0, 0.5, 1, "mm", master="stand.enabled")
+        self.bind_slider(card, "stand.radius", "圆角半径", 0, 40, 1, 0, "mm", row_key="row_sign_stand_radius", master="stand.enabled")
+        self.bind_slider(card, "stand.step_height", "台阶高度", 2, 30, 1, 0, "mm", row_key="row_sign_stand_step1", master="stand.enabled")
+        self.bind_slider(card, "stand.step_inset", "台阶内缩", 2, 30, 1, 0, "mm", row_key="row_sign_stand_step2", master="stand.enabled")
         self.bind_color(card, "stand.color", "底座颜色", "立牌底座颜色")
 
         # 颜色
