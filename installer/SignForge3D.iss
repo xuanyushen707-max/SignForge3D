@@ -1,6 +1,6 @@
 ; SignForge 3D Windows 安装包（Inno Setup 6）
 #define MyAppName "SignForge 3D"
-#define MyAppVersion "1.11.2"
+#define MyAppVersion "1.11.3"
 #define MyAppPublisher "羽电工作室（YU DIAN GONG ZUO SHI）"
 #define MyAppURL "https://yudian.runs-on.dev/services/software"
 #define MyAppExeName "SignForge3D.exe"
@@ -14,17 +14,17 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
-VersionInfoVersion=1.11.2.0
+VersionInfoVersion=1.11.3.0
 VersionInfoCompany=羽电工作室
 VersionInfoDescription=SignForge 3D 安装程序
 VersionInfoProductName=SignForge 3D
-VersionInfoProductVersion=1.11.2
+VersionInfoProductVersion=1.11.3
 DefaultDirName={autopf}\SignForge3D
 DefaultGroupName=SignForge 3D
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=SignForge3D-Setup-v1.11.2
+OutputBaseFilename=SignForge3D-Setup-v1.11.3
 SetupIconFile=..\assets\signforge.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}

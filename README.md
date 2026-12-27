@@ -9,13 +9,21 @@
 
 ## 下载安装（Windows 10/11 64 位）
 
-- **直接下载安装包（最新版）**：[GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 推荐下载 **`SignForge3D-Setup-v1.11.2.exe`**（标准安装包，双击按向导安装，自动创建开始菜单 / 桌面快捷方式并带卸载程序）；也可下载 `SignForge3D-v1.11.2-win64.zip`（绿色免安装版，解压即用）。
+- **直接下载安装包（最新版）**：[GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 推荐下载 **`SignForge3D-Setup-v1.11.3.exe`**（标准安装包，双击按向导安装，自动创建开始菜单 / 桌面快捷方式并带卸载程序）；也可下载 `SignForge3D-v1.11.3-win64.zip`（绿色免安装版，解压即用）。
   > 首次运行如出现 Windows Defender SmartScreen「Windows 已保护你的电脑」蓝色提示（未签名新软件的常规拦截），请点击 **「更多信息 → 仍要运行」**。
 - **使用手册**：[使用说明.md](使用说明.md)（安装启动、各模块建模步骤、打印机选择、导出、Bambu Studio 一键打印、FAQ）。
 - **许可**：个人、工作室、商铺可免费使用（含店铺经营生产），**禁止二次售卖**（禁止转售安装包 / 源码、付费分发、上架收费平台等），详见 [LICENSE](LICENSE)。
 - **开源仓库**：<https://github.com/xuanyushen707-max/SignForge3D>
 
 ---
+
+## 0. v1.11.3 自动连接校验与服务器连通性修复（本轮迭代）
+
+| 功能 | 说明 |
+| --- | --- |
+| **修复：令牌验证连不上服务器** | 根因：Tunnelmole 免费隧道在 12 月 27 日 09:00 重启后地址由 `5wl8nz` 变为 `cpfozq`，服务器自动同步脚本 `sync-pages.sh` 因 `pages-repo` 目录所有权变化触发 git `dubious ownership` 失败，导致官网 `config.js` 一直停留在已失效的旧隧道地址（客户端请求返回 `HTTP 404 No matching tunnelmole domain`），备用 ECS `8080` 端口公网不可达。修复：① 手动同步并推送最新 `config.js`（现指向 `cpfozq-ip-39-106-58-141.tunnelmole.net`）；② `sync-pages.sh` 所有 git 命令显式加 `-c safe.directory` 并加 `flock` 防并发；③ `tunnel-watchdog.sh` 增加自愈：即使隧道健康，发现 `config.js` 与当前隧道地址不一致时也会自动重新同步（每 45 秒检查）；④ 客户端 `core/auth.py` 增加 raw GitHub、GitHub Contents API、jsDelivr 多源回退、单请求限时与可取消，并更新最近可用隧道兜底地址。 |
+| **改为自动连接：不再弹出令牌验证界面** | 首次启动或令牌到期时不再显示原来的「令牌验证」大窗口（设备标识 / 5 天规则 / 红色错误 / 手动按钮全部移除）。改为极简自动连接界面：只显示羽电徽标 + **「正在连接服务器检查更新」** + 细流光进度条，后台自动连接并完成 5 天令牌签发，成功后直接进入主界面；失败自动重试（2 次），仍失败才显示简洁的「暂时无法连接服务器，请检查网络后重试」与「重试 / 退出软件」，不展示网址、错误码或设备信息。若本地令牌仍在 5 天有效期内则完全不联网、直接进入主界面。 | 
+| **验证与发布** | 核心测试 80 passed；UI 端到端 253 passed, 0 failed；打包版 `--smoke` / `--software-gl --smoke` 通过；模拟全新用户配置（无令牌）启动已安装 exe：先显示「正在连接服务器检查更新」，约 2.5 秒自动验证成功，生成 5 天令牌并直接进入主界面；线上 `config.js` / 隧道 / 更新清单 / 安装包与 ZIP 下载均实测正常；GitHub Release v1.11.3。 |
 
 ## 0. v1.11.2 运行兼容性与安装修复（本轮迭代：其他电脑也能正常安装运行）
 
@@ -33,7 +41,7 @@
 
 | 功能 | 说明 |
 | --- | --- |
-| **改为标准 Windows 安装包（Inno Setup）** | 新增 `installer/SignForge3D.iss` 与 `installer/ChineseSimplified.isl`：生成中文安装向导 `SignForge3D-Setup-v1.11.2.exe`（约 79.5 MB）——选择目录、可选桌面快捷方式、自动创建开始菜单「SignForge 3D」、写入卸载程序、附带使用说明 / LICENSE；默认当前用户安装（`%LOCALAPPDATA%\Programs\SignForge3D`），无需管理员权限且软件内自动更新可正常覆盖。 |
+| **改为标准 Windows 安装包（Inno Setup）** | 新增 `installer/SignForge3D.iss` 与 `installer/ChineseSimplified.isl`：生成中文安装向导 `SignForge3D-Setup-v1.11.3.exe`（约 79.5 MB）——选择目录、可选桌面快捷方式、自动创建开始菜单「SignForge 3D」、写入卸载程序、附带使用说明 / LICENSE；默认当前用户安装（`%LOCALAPPDATA%\Programs\SignForge3D`），无需管理员权限且软件内自动更新可正常覆盖。 |
 | **exe / 安装包版本信息** | 新增 `installer/version_info.txt` 并接入 `build_exe.bat`：`SignForge3D.exe` 与安装包均带产品名 SignForge 3D、公司 羽电工作室、文件描述、版本 1.11.1.0 等完整版本资源。 |
 | **更新清单支持安装包地址** | `core/updater.py` 清单 / GitHub 回退解析新增 `installer_url` / `installer_size_bytes` / `installer_sha256` 字段；软件内一键更新继续使用绿色 ZIP（兼容 v1.10 / v1.11 客户端），官网主下载按钮改为安装包，同时保留「绿色免安装版（ZIP）」入口与 SmartScreen「更多信息 → 仍要运行」说明。 |
 | **延续 v1.11.0 功能** | 尖脊字（广告尖脊 / 尖鼓：发光字面板与立体字正面起脊）、服务器令牌验证（5 天有效期，到期重新联网验证）、一键自动更新、S 形柔弧 / 圆弧 / 直线斜切倒角、本地字库、弧形排版、参数预设等全部保留。 |

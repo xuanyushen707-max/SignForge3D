@@ -850,7 +850,7 @@ from core import presets as _presets
 from core.export3mf import estimate_material as _est_mat
 from core.project import APP_VERSION as _AV18
 
-check("版本号升级为 v1.11.2", _AV18 == "1.11.2", _AV18)
+check("版本号升级为 v1.11.3", _AV18 == "1.11.3", _AV18)
 check("液态玻璃环境背景根容器已启用", win._root.__class__.__name__ == "AmbientWidget" and hasattr(_glass, "paint_glass") and hasattr(_glass, "paint_ambient"))
 check("液态玻璃主题令牌完整（深/浅色均含环境光斑令牌）",
       all(hasattr(theme.DARK, k) and hasattr(theme.LIGHT, k) for k in ("orb1", "orb2", "orb3", "orb4", "ambient_top", "ambient_mid", "ambient_bot")))
@@ -1143,7 +1143,7 @@ st.new_document("letters"); res = wait_build(20000)
 import base64 as _b64, tempfile as _tf
 from core import auth as _auth
 from app import auth_ui as _auth_ui
-from app.auth_ui import TokenGateDialog as _TGD
+from app.auth_ui import AutoAuthDialog as _AAD
 _orig_skip = os.environ.get("SIGNFORGE_SKIP_AUTH")
 _orig_ldir = os.environ.get("SIGNFORGE_LICENSE_DIR")
 _ldir_tmp = _tf.mkdtemp(prefix="sf_auth_e2e_")
@@ -1153,15 +1153,19 @@ try:
     _st0 = _auth.token_status()
     check("令牌验证核心：首次运行无本地令牌（需要连接服务器验证）",
           (not _st0["valid"]) and _st0["reason"] == "missing" and _auth.TOKEN_VALID_DAYS == 5 and _auth.TOKEN_TTL_SECONDS == 5 * 86400)
-    _dlg_g = _TGD(win)
+    _dlg_g = _AAD(win)
     _gt = [lb.text() for lb in _dlg_g.findChildren(_QLabel)]
-    check("令牌验证对话框：标题 / 5 天有效期说明 / 未验证状态 / 连接服务器按钮",
-          "令牌验证" in _dlg_g.windowTitle() and _dlg_g.btn_verify.text() == "连接服务器验证令牌"
-          and any("5 天" in x for x in _gt) and any("尚未完成令牌验证" in x for x in _gt)
-          and any("羽电科技" in x for x in _gt))
-    _dlg_g._on_failed("连接羽电科技服务器验证失败：网络不可用")
-    check("令牌验证对话框：验证失败显示红色错误并允许重试",
-          "网络不可用" in _dlg_g.lbl_error.text() and _dlg_g.btn_verify.isEnabled() and _dlg_g.btn_exit.isEnabled())
+    check("自动连接界面：仅显示「正在连接服务器检查更新」，不显示令牌/设备/服务器/5天说明",
+          _dlg_g.windowTitle() == "SignForge 3D" and _dlg_g.lbl_title.text() == "正在连接服务器检查更新"
+          and any("正在连接服务器，请稍候" in x for x in _gt)
+          and not any(("令牌" in x or "设备" in x or "5 天" in x or "tunnelmole" in x or "http" in x or "yudian" in x) for x in _gt)
+          and _dlg_g.btn_retry.isHidden() and _dlg_g.btn_exit.isHidden())
+    _dlg_g._on_failed("无法连接服务器")
+    _gt2 = [lb.text() for lb in _dlg_g.findChildren(_QLabel)]
+    check("自动连接界面：多次失败仅显示简洁提示与重试/退出（无技术错误细节）",
+          _dlg_g.lbl_title.text() == "暂时无法连接服务器" and _dlg_g.lbl_sub.text() == "请检查网络连接后重试"
+          and not any(("http" in x or "tunnelmole" in x or "URLError" in x or "设备" in x or "令牌" in x) for x in _gt2)
+          and (not _dlg_g.btn_retry.isHidden()) and (not _dlg_g.btn_exit.isHidden()))
     _dlg_g.close()
     # 构造本地有效令牌（模拟服务器已签发，5 天有效期）
     _did = _auth.get_device_id()
@@ -1188,18 +1192,19 @@ try:
     check("到期令牌本地判定为已过期", (not _st_old["valid"]) and _st_old["expired"] and _st_old["reason"] == "expired")
     win.page_settings._update_auth_label()
     check("设置页在令牌过期后提示重新验证", "已过期" in win.page_settings.lbl_auth.text())
-    _dlg_e = _TGD(win, reason="expired")
-    check("令牌过期时对话框提示已过期并需重新验证",
-          any("已过期" in lb.text() for lb in _dlg_e.findChildren(_QLabel)))
+    _dlg_e = _AAD(win)
+    check("令牌过期同样进入自动连接界面（不弹旧令牌验证框）",
+          _dlg_e.lbl_title.text() == "正在连接服务器检查更新"
+          and not any("已过期" in lb.text() for lb in _dlg_e.findChildren(_QLabel)))
     _dlg_e.close()
     # 恢复有效令牌用于验证成功回调测试
     _auth.save_license({"token": f"{_pl}.e2esig", "device_id": _did, "issued_at": _now, "expires_at": _exp,
                         "valid_days": 5, "server": "e2e", "app_version": _AV18, "verified_at": _now})
     _st1 = _auth.token_status()
     # 验证通过回调（模拟服务器签发成功）
-    _dlg_ok = _TGD(win, reason="missing")
+    _dlg_ok = _AAD(win)
     _dlg_ok._on_done(_st1)
-    check("令牌验证对话框：服务器验证成功后记录结果并关闭", _dlg_ok.result_status is not None and _dlg_ok.result_status.get("valid") is True)
+    check("自动连接成功：记录结果并关闭（自动进入主界面）", _dlg_ok.result_status is not None and _dlg_ok.result_status.get("valid") is True)
 finally:
     if _orig_skip is None:
         os.environ.pop("SIGNFORGE_SKIP_AUTH", None)

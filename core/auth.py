@@ -24,16 +24,17 @@ AUTH_URL_ENV = "SIGNFORGE_AUTH_URL"
 LICENSE_DIR_ENV = "SIGNFORGE_LICENSE_DIR"
 SITE_BASE_URL = "https://yudian.runs-on.dev"
 SITE_CONFIG_URL = SITE_BASE_URL + "/config.js"
-# 官方 config.js 与多个静态镜像（防止部分网络无法访问 GitHub Pages / raw.githubusercontent）
+# 官方 config.js 与多个镜像（防止部分网络无法访问 GitHub Pages / raw.githubusercontent；GitHub API 内容源可绕过 Pages CDN 延迟）
 CONFIG_URLS = [
     SITE_CONFIG_URL,
+    "https://raw.githubusercontent.com/xuanyushen707-max/xuanyushen707-max.github.io/main/config.js",
+    "https://api.github.com/repos/xuanyushen707-max/xuanyushen707-max.github.io/contents/config.js?ref=main",
     "https://cdn.jsdelivr.net/gh/xuanyushen707-max/xuanyushen707-max.github.io@main/config.js",
     "https://fastly.jsdelivr.net/gh/xuanyushen707-max/xuanyushen707-max.github.io@main/config.js",
-    "https://raw.githubusercontent.com/xuanyushen707-max/xuanyushen707-max.github.io/main/config.js",
 ]
-# 所有静态镜像都不可用时依次尝试的直连 / 最近一次可用隧道地址
+# 所有静态源都不可用时依次尝试的直连 / 最近一次已知隧道地址（仅作最后兜底，隧道更换后由 config.js 提供最新地址）
 FALLBACK_API_BASES = [
-    "https://5wl8nz-ip-39-106-58-141.tunnelmole.net/functions/v1/app",
+    "https://cpfozq-ip-39-106-58-141.tunnelmole.net/functions/v1/app",
     "http://39.106.58.141:8080/functions/v1/app",
 ]
 USER_AGENT = "SignForge3D-Auth/1.0"
@@ -222,7 +223,17 @@ def _http_post_json(url: str, payload: dict, timeout: float = 12.0) -> dict:
 
 
 def parse_api_base_from_config(text: str) -> str:
-    m = re.search(r"apiBase\s*[\"']?\s*[:=]\s*[\"']([^\"']+)[\"']", str(text or ""))
+    raw_text = str(text or "")
+    m = re.search(r"apiBase\s*[\"']?\s*[:=]\s*[\"']([^\"']+)[\"']", raw_text)
+    if not m:
+        # GitHub Contents API 返回 JSON（content 为 base64 编码的 config.js 内容）
+        try:
+            obj = json.loads(raw_text)
+            if isinstance(obj, dict) and obj.get("content"):
+                decoded = base64.b64decode(str(obj["content"])).decode("utf-8", errors="ignore")
+                m = re.search(r"apiBase\s*[\"']?\s*[:=]\s*[\"']([^\"']+)[\"']", decoded)
+        except Exception:
+            m = None
     if not m:
         return ""
     base = m.group(1).strip().rstrip("/")
@@ -233,8 +244,8 @@ def parse_api_base_from_config(text: str) -> str:
     return base
 
 
-def resolve_api_bases(timeout: float = 6.0, progress=None) -> list[str]:
-    """解析服务器 API 地址：优先读取官网 config.js 指向的当前 API，失败后回退直连 ECS。"""
+def resolve_api_bases(timeout: float = 6.0, progress=None, cancel=None) -> list[str]:
+    """解析服务器 API 地址：依次读取官网 config.js 及镜像（每次请求限时，避免被墙域名拖慢），失败回退备用地址。"""
     override = (os.environ.get(AUTH_URL_ENV) or "").strip()
     if override:
         base = override.rstrip("/")
@@ -243,12 +254,15 @@ def resolve_api_bases(timeout: float = 6.0, progress=None) -> list[str]:
         return [base]
     bases: list[str] = []
     ts = int(time.time())
+    per_timeout = max(1.2, min(3.0, float(timeout)))
     for cfg_url in CONFIG_URLS:
+        if cancel is not None and cancel():
+            break
         try:
             if progress:
                 progress("正在获取羽电科技服务器地址…")
             sep = "&" if "?" in cfg_url else "?"
-            raw = _http_get(f"{cfg_url}{sep}t={ts}", timeout=timeout)
+            raw = _http_get(f"{cfg_url}{sep}t={ts}", timeout=per_timeout)
             base = parse_api_base_from_config(raw.decode("utf-8", errors="ignore"))
             if base and base not in bases:
                 bases.append(base)
@@ -261,20 +275,29 @@ def resolve_api_bases(timeout: float = 6.0, progress=None) -> list[str]:
     return bases
 
 
-def activate(timeout: float = 12.0, progress=None) -> dict:
-    """连接羽电科技服务器签发 / 刷新 5 天令牌并保存。成功返回 token_status() 结果。"""
+def activate(timeout: float = 12.0, progress=None, cancel=None) -> dict:
+    """连接羽电科技服务器签发 / 刷新 5 天令牌并保存。成功返回 token_status() 结果。
+    timeout 为总耗时上限；cancel 返回 True 时尽快中止。"""
     from core.project import APP_VERSION
     did = get_device_id()
-    bases = resolve_api_bases(timeout=min(timeout, 8.0), progress=progress)
+    deadline = time.time() + max(5.0, float(timeout))
+    bases = resolve_api_bases(timeout=min(timeout, 8.0), progress=progress, cancel=cancel)
+    if cancel is not None and cancel():
+        raise AuthError("已取消")
     if not bases:
         raise AuthError("无法获取羽电科技服务器地址，请检查网络连接后重试。")
     errors: list[str] = []
     payload = {"device_id": did, "app": "SignForge3D", "app_version": APP_VERSION}
     for base in bases:
+        if cancel is not None and cancel():
+            raise AuthError("已取消")
+        remaining = deadline - time.time()
+        if remaining < 1.0:
+            break
         try:
             if progress:
                 progress("正在连接羽电科技服务器验证令牌…")
-            data = _http_post_json(f"{base}/api/signforge/token", payload, timeout=timeout)
+            data = _http_post_json(f"{base}/api/signforge/token", payload, timeout=max(1.5, min(8.0, remaining)))
             if not isinstance(data, dict) or not data.get("ok") or not data.get("token"):
                 raise AuthError("服务器返回的令牌数据无效")
             token = str(data["token"])

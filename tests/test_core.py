@@ -1496,6 +1496,10 @@ def test_token_auth_5_day_gate_and_server_activate(tmp_path, monkeypatch):
     ) == "https://abc.tunnelmole.net/functions/v1/app"
     assert auth.parse_api_base_from_config('apiBase: "https://abc.example.com/"') == "https://abc.example.com/functions/v1/app"
     assert auth.parse_api_base_from_config("") == ""
+    _cfg_txt = 'window.__YUDIAN_CONFIG__ = {"apiBase":"https://abc.tunnelmole.net/functions/v1/app"};'
+    _gh_json = json.dumps({"encoding": "base64", "content": base64.b64encode(_cfg_txt.encode()).decode() + "\n"})
+    assert auth.parse_api_base_from_config(_gh_json) == "https://abc.tunnelmole.net/functions/v1/app"
+    assert any("api.github.com" in u for u in auth.CONFIG_URLS) and len(auth.CONFIG_URLS) >= 4
     assert auth.format_remaining(5 * 86400).startswith("5 天")
 
     requests = []
@@ -1578,6 +1582,10 @@ def test_token_auth_5_day_gate_and_server_activate(tmp_path, monkeypatch):
         monkeypatch.setenv("SIGNFORGE_AUTH_URL", "http://127.0.0.1:9/functions/v1/app")
         with pytest.raises(auth.AuthError):
             auth.activate(timeout=1)
+        # 取消回调：立即中止并抛错
+        monkeypatch.setenv("SIGNFORGE_AUTH_URL", f"http://127.0.0.1:{port}/functions/v1/app")
+        with pytest.raises(auth.AuthError):
+            auth.activate(timeout=5, cancel=lambda: True)
         # 跳过开关 + 清理
         monkeypatch.setenv("SIGNFORGE_SKIP_AUTH", "1")
         assert auth.is_skipped() is True

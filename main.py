@@ -253,6 +253,19 @@ def main() -> int:
     theme.set_theme_mode("dark")
     _tlog("theme applied")
 
+    # 首次启动 / 令牌到期：直接显示「正在连接服务器检查更新」并自动完成验证（无需用户操作）
+    from core import auth as _auth
+    _need_gate = (not _auth.is_skipped()) and (not _auth.token_status().get("valid"))
+    _gate_done = False
+    if _need_gate:
+        from app import auth_ui
+        _tlog("auto auth dialog start")
+        _ok, _st = auth_ui.run_gate(None)
+        _tlog(f"auto auth dialog done ok={_ok}")
+        if not _ok:
+            return 0
+        _gate_done = True
+
     def _after_show(win):
         if "--project" in args:
             try:
@@ -263,7 +276,7 @@ def main() -> int:
         if "--smoke" in args:
             _setup_smoke(win, args)
 
-    use_splash = ("--smoke" not in args) and ("--no-splash" not in args) and os.environ.get("SIGNFORGE_NO_SPLASH") != "1"
+    use_splash = ("--smoke" not in args) and ("--no-splash" not in args) and os.environ.get("SIGNFORGE_NO_SPLASH") != "1" and not _gate_done
     holder = {}
     if use_splash:
         splash = None
@@ -279,27 +292,6 @@ def main() -> int:
 
         def _boot():
             _tlog("boot start")
-            from core import auth
-            need_gate = (not auth.is_skipped()) and (not auth.token_status().get("valid"))
-            _tlog(f"gate check need={need_gate}")
-            if need_gate:
-                # 首次启动 / 令牌已过期：先完成服务器令牌验证，通过后才进入主界面
-                if splash is not None:
-                    try:
-                        splash.hide()
-                    except Exception:
-                        pass
-                from app import auth_ui
-                ok, _st = auth_ui.run_gate(None)
-                _tlog(f"gate done ok={ok}")
-                if not ok:
-                    if splash is not None:
-                        try:
-                            splash.close()
-                        except Exception:
-                            pass
-                    app.quit()
-                    return
             try:
                 from app.main_window import MainWindow
                 _tlog("MainWindow imported")
@@ -324,9 +316,6 @@ def main() -> int:
 
         QTimer.singleShot(1850, _boot)
     else:
-        from app import auth_ui
-        if not auth_ui.run_gate(None)[0]:
-            return 0
         try:
             from app.main_window import MainWindow
             win = MainWindow()
