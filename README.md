@@ -9,7 +9,7 @@
 
 ## 下载安装（Windows 10/11 64 位）
 
-- **直接下载安装包（最新版）**：[GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) → 推荐下载 **`SignForge3D-Setup-v1.11.3.exe`**（标准安装包，双击按向导安装，自动创建开始菜单 / 桌面快捷方式并带卸载程序）；也可下载 `SignForge3D-v1.11.3-win64.zip`（绿色免安装版，解压即用）。
+- **直接下载安装包（最新版）**：推荐从官网软件页 <https://yudian.runs-on.dev/services/software> 或直链 `https://yudian.runs-on.dev/signforge/downloads/SignForge3D-Setup-v1.11.3.exe` 下载 **`SignForge3D-Setup-v1.11.3.exe`**（标准安装包，双击按向导安装，自动创建开始菜单 / 桌面快捷方式并带卸载程序；安装包与软件内更新包已托管在官网高速存储，GitHub Releases 作为备用镜像）；绿色免安装版见 [GitHub Releases · SignForge3D](https://github.com/xuanyushen707-max/SignForge3D/releases/latest) 的 `SignForge3D-v1.11.3-win64.zip`。
   > 首次运行如出现 Windows Defender SmartScreen「Windows 已保护你的电脑」蓝色提示（未签名新软件的常规拦截），请点击 **「更多信息 → 仍要运行」**。
 - **使用手册**：[使用说明.md](使用说明.md)（安装启动、各模块建模步骤、打印机选择、导出、Bambu Studio 一键打印、FAQ）。
 - **许可**：个人、工作室、商铺可免费使用（含店铺经营生产），**禁止二次售卖**（禁止转售安装包 / 源码、付费分发、上架收费平台等），详见 [LICENSE](LICENSE)。
